@@ -126,10 +126,12 @@ def purchase_delivery_note_detail(request, obj_id):
         product_pvp=Subquery(latest_pvp),
     ).order_by('product__name', 'pk')
     warehouses = accessible_store_companies(request.user).exclude(pk=note.company_id)
+    products = Product.objects.filter(company=note.company).order_by('name', 'pk')
     return render(request, "delivery-notes/delivery-note-detail.html", {
         'note': note,
         'inflows': inflows,
         'warehouses': warehouses,
+        'products': products,
         # A note ID belongs to the current warehouse.  After changing it,
         # return to the list instead of trying to open that foreign note.
         'store_company_next': reverse('purchase-delivery-notes'),
@@ -230,22 +232,40 @@ def purchase_delivery_note_lines(request, obj_id):
             update_delivery_note_totals(note)
         messages.success(request, '{} línea(s) eliminada(s) y retirada(s) del stock.'.format(count))
     elif action == 'update':
-        quantities = {}
         try:
             for inflow in inflows:
                 quantity = int(request.POST['quantity_{}'.format(inflow.pk)])
                 if quantity <= 0:
                     raise ValueError
-                quantities[inflow.pk] = quantity
-        except (KeyError, TypeError, ValueError):
-            messages.error(request, 'La cantidad debe ser un número entero mayor que cero.')
+                unit_price = Decimal(str(request.POST.get('unit_price_{}'.format(inflow.pk), inflow.unit_price)).replace(',', '.'))
+                tax = Decimal(str(request.POST.get('tax_{}'.format(inflow.pk), inflow.tax)).replace(',', '.'))
+                discount = Decimal(str(request.POST.get('discount_{}'.format(inflow.pk), inflow.discount)).replace(',', '.'))
+                decimal_values = (unit_price, tax, discount)
+                if (
+                    min(decimal_values) < 0
+                    or max(decimal_values) > Decimal('999.99')
+                    or any(value.as_tuple().exponent < -2 for value in decimal_values)
+                ):
+                    raise ValueError
+                product_id = request.POST.get('product_{}'.format(inflow.pk), inflow.product_id)
+                product = Product.objects.filter(pk=product_id, company=note.company).first()
+                if product is None:
+                    raise ValueError
+                inflow.quantity = quantity
+                inflow.unit_price = unit_price
+                inflow.tax = tax
+                inflow.discount = discount
+                inflow.product = product
+                inflow.ref = request.POST.get('ref_{}'.format(inflow.pk), inflow.ref).strip()
+                inflow.comments = request.POST.get('comments_{}'.format(inflow.pk), inflow.comments).strip()
+        except (AttributeError, InvalidOperation, KeyError, TypeError, ValueError):
+            messages.error(request, 'Revisa los campos de la línea: unidades positivas, importes válidos y un producto de este almacén.')
             return redirect('purchase-delivery-note-detail', obj_id=note.pk)
         with transaction.atomic():
             for inflow in inflows:
-                inflow.quantity = quantities[inflow.pk]
-                inflow.save(update_fields=['quantity'])
+                inflow.save(update_fields=['quantity', 'unit_price', 'tax', 'discount', 'product', 'ref', 'comments'])
             update_delivery_note_totals(note)
-        messages.success(request, '{} cantidad(es) actualizada(s).'.format(len(quantities)))
+        messages.success(request, '{} línea(s) actualizada(s).'.format(inflows.count()))
     elif action == 'move':
         target_company = accessible_store_companies(request.user).filter(
             pk=request.POST.get('target_company')

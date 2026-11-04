@@ -4,6 +4,7 @@ from . import telegram_views, diagnoses_views, aux_views
 
 urlpatterns = [
     path('index/', views.index, name='pharma-index'),
+    path('index2/', views.index2, name='pharma-index2'),
     path('home/', views.home, name='pharma-home'),
     path('about/', views.about, name='pharma-about'),
 

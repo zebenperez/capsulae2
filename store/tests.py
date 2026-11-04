@@ -1,5 +1,6 @@
 from datetime import date, timedelta
 from base64 import b64decode
+from decimal import Decimal
 
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -198,3 +199,31 @@ class PurchaseDeliveryNoteLineRemovalTests(TestCase):
         self.assertEqual(self.note.lines_count, 2)
         self.assertEqual(self.note.units_count, 7)
         self.assertEqual(self.note.total_amount, 28)
+
+    def test_updates_all_editable_line_fields(self):
+        replacement = Product.objects.create(company=self.company, code="LINE-002", name="Producto alternativo")
+        response = self.client.post(
+            reverse("purchase-delivery-note-lines", args=[self.note.pk]),
+            {
+                "update_inflow_id": self.first_line.pk,
+                "product_{}".format(self.first_line.pk): replacement.pk,
+                "quantity_{}".format(self.first_line.pk): 4,
+                "unit_price_{}".format(self.first_line.pk): "5.50",
+                "tax_{}".format(self.first_line.pk): "21",
+                "discount_{}".format(self.first_line.pk): "10",
+                "ref_{}".format(self.first_line.pk): "REF-CORREGIDA",
+                "comments_{}".format(self.first_line.pk): "Línea revisada",
+            },
+        )
+
+        self.assertRedirects(response, reverse("purchase-delivery-note-detail", args=[self.note.pk]))
+        self.first_line.refresh_from_db()
+        self.assertEqual(self.first_line.product, replacement)
+        self.assertEqual(self.first_line.quantity, 4)
+        self.assertEqual(self.first_line.unit_price, Decimal("5.50"))
+        self.assertEqual(self.first_line.tax, Decimal("21.00"))
+        self.assertEqual(self.first_line.discount, Decimal("10.00"))
+        self.assertEqual(self.first_line.ref, "REF-CORREGIDA")
+        self.assertEqual(self.first_line.comments, "Línea revisada")
+        self.note.refresh_from_db()
+        self.assertEqual(self.note.total_amount, Decimal("34.00"))

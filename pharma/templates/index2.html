@@ -1,0 +1,66 @@
+{% extends 'base.html' %}
+{% load i18n common_tags %}
+
+{% block central_content %}
+<div class="workbench">
+    <section class="workbench-hero">
+        <div>
+            <p class="workbench-kicker">{% trans "Centro de trabajo" %} · {{ today|date:"l, j F" }}</p>
+            <h1>{% trans "Buenos días" %}{% if request.user.first_name %}, {{ request.user.first_name }}{% endif %}</h1>
+            <p>{% trans "Accede a las tareas y módulos que tienes disponibles hoy." %}</p>
+        </div>
+        <div class="workbench-actions">
+            {% if user|have_menu:"PAC2" %}<a class="btn new" href="{% url 'patients2' %}"><i class="fas fa-search"></i> {% trans "Buscar paciente" %}</a>{% endif %}
+            {% if user|have_menu:"PAC2" %}<a class="btn btn-outline-primary" href="{% url 'patient-new' %}"><i class="fas fa-user-plus"></i> {% trans "Nuevo paciente" %}</a>{% endif %}
+            {% if user|have_menu:"AGE" %}<a class="btn btn-outline-primary" href="{% url 'notes-index' %}"><i class="far fa-calendar-alt"></i> {% trans "Agenda" %}</a>{% endif %}
+        </div>
+    </section>
+
+    <section class="workbench-section" aria-labelledby="today-title">
+        <div class="workbench-section-heading"><h2 id="today-title">{% trans "Hoy" %}</h2><span>{% trans "Tu actividad inmediata" %}</span></div>
+        <div class="workbench-grid workbench-today-grid">
+            {% if user|have_menu:"AGE" %}
+            <a class="workbench-card workbench-card-link" href="{% url 'notes-index' %}">
+                <i class="far fa-calendar-check workbench-icon icon-agenda"></i><div><span>{% trans "Agenda" %}</span><strong>{{ agenda_today }}</strong><small>{% trans "citas o notas para hoy" %}</small></div><i class="fas fa-arrow-right workbench-arrow"></i>
+            </a>
+            {% endif %}
+            {% if user|have_menu:"TUR" %}
+            <a class="workbench-card workbench-card-link" href="{% url 'shifts-index' %}">
+                <i class="far fa-clock workbench-icon icon-shifts"></i><div><span>{% trans "Jornada" %}</span><strong>{% if journey_open %}{% trans "En curso" %}{% else %}{% trans "Pendiente" %}{% endif %}</strong><small>{% if journey_open %}{% trans "Registra la salida al finalizar" %}{% else %}{% trans "Consulta o inicia tu jornada" %}{% endif %}</small></div><i class="fas fa-arrow-right workbench-arrow"></i>
+            </a>
+            {% endif %}
+            {% if user|have_menu:"SPD" %}
+            <a class="workbench-card workbench-card-link" href="{% url 'patients2' %}">
+                <i class="fas fa-pills workbench-icon icon-spd"></i><div><span>{% trans "SPD" %}</span><strong>{% trans "Preparación" %}</strong><small>{% trans "Revisa los pacientes con pastillero" %}</small></div><i class="fas fa-arrow-right workbench-arrow"></i>
+            </a>
+            {% endif %}
+            {% if user|have_menu:"STO_TPV" %}
+            <a class="workbench-card workbench-card-link" href="{% url 'tpv-index' %}">
+                <i class="fas fa-cash-register workbench-icon icon-tpv"></i><div><span>{% trans "TPV" %}</span><strong>{% trans "Venta" %}</strong><small>{% trans "Abrir punto de venta" %}</small></div><i class="fas fa-arrow-right workbench-arrow"></i>
+            </a>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="workbench-section" aria-labelledby="areas-title">
+        <div class="workbench-section-heading"><h2 id="areas-title">{% trans "Áreas de trabajo" %}</h2><span>{% trans "Accesos según tus permisos" %}</span></div>
+        <div class="workbench-grid workbench-area-grid">
+            {% if user|have_menu:"PAC2" %}
+            <article class="workbench-panel"><div class="workbench-panel-heading"><i class="fas fa-notes-medical"></i><div><h3>{% trans "Atención" %}</h3><p>{% trans "Pacientes y seguimiento" %}</p></div></div><div class="workbench-metric"><strong>{{ patient_total }}</strong><span>{% trans "pacientes accesibles" %}</span></div><a href="{% url 'patients2' %}">{% trans "Ir a pacientes" %} <i class="fas fa-arrow-right"></i></a></article>
+            {% endif %}
+            {% if user|have_menu:"STO_PRO" %}
+            <article class="workbench-panel"><div class="workbench-panel-heading"><i class="fas fa-warehouse"></i><div><h3>{% trans "Almacén" %}</h3><p>{% if active_store_company %}{{ active_store_company.name }}{% else %}{% trans "Sin almacén seleccionado" %}{% endif %}</p></div></div><div class="workbench-metric"><strong>{{ store_product_total }}</strong><span>{% trans "productos" %}{% if recent_delivery_notes %} · {{ recent_delivery_notes }} {% trans "albaranes esta semana" %}{% endif %}</span></div><a href="{% url 'products' %}">{% trans "Gestionar productos" %} <i class="fas fa-arrow-right"></i></a></article>
+            {% endif %}
+            {% if user|have_menu:"PRO" or user|have_menu:"ORG" or user|have_menu:"TRM" %}
+            <article class="workbench-panel"><div class="workbench-panel-heading"><i class="fas fa-project-diagram"></i><div><h3>{% trans "Comunidad" %}</h3><p>{% trans "Proyectos, organizaciones y trámites" %}</p></div></div><div class="workbench-links">{% if user|have_menu:"PRO" %}<a href="{% url 'projects' %}">{% trans "Proyectos" %}</a>{% endif %}{% if user|have_menu:"ORG" %}<a href="{% url 'organizations' %}">{% trans "Organizaciones" %}</a>{% endif %}{% if user|have_menu:"TRM" %}<a href="{% url 'procedures' %}">{% trans "Trámites" %}</a>{% endif %}</div></article>
+            {% endif %}
+            {% if user|have_menu:"EMP" or user|have_menu:"TUR" %}
+            <article class="workbench-panel"><div class="workbench-panel-heading"><i class="fas fa-users"></i><div><h3>{% trans "Equipo" %}</h3><p>{% trans "Personas y planificación" %}</p></div></div><div class="workbench-links">{% if user|have_menu:"EMP" %}<a href="{% url 'employees' %}">{% trans "Colaboradores" %}</a>{% endif %}{% if user|have_menu:"TUR" %}<a href="{% url 'shifts-index' %}">{% trans "Turnos" %}</a>{% endif %}</div></article>
+            {% endif %}
+            {% if user|have_menu:"BOOK" %}
+            <article class="workbench-panel"><div class="workbench-panel-heading"><i class="fas fa-book"></i><div><h3>{% trans "Biblioteca" %}</h3><p>{% trans "Catálogo y préstamos" %}</p></div></div><a href="{% url 'books' %}">{% trans "Abrir biblioteca" %} <i class="fas fa-arrow-right"></i></a></article>
+            {% endif %}
+        </div>
+    </section>
+</div>
+{% endblock central_content %}

@@ -55,8 +55,8 @@
                             <td class="text-end">{{ inflow.tax|floatformat:2 }}%</td>
                             <td class="text-end">{{ inflow.discount|floatformat:2 }}%</td>
                             <td class="text-end">
-                                <button class="btn btn-sm delivery-note-save" type="button" data-bs-toggle="modal" data-bs-target="#delivery-note-edit-{{ inflow.pk }}" title="{% trans 'Editar cantidad' %}">
-                                    <i class="fas fa-pencil-alt"></i><span class="visually-hidden">{% trans 'Editar cantidad' %}</span>
+                                <button class="btn btn-sm delivery-note-save" type="button" data-bs-toggle="modal" data-bs-target="#delivery-note-edit-{{ inflow.pk }}" title="{% trans 'Editar línea' %}">
+                                    <i class="fas fa-pencil-alt"></i><span class="visually-hidden">{% trans 'Editar línea' %}</span>
                                 </button>
                                 <button class="btn btn-sm delivery-note-delete" type="submit" name="remove_inflow_id" value="{{ inflow.pk }}" onclick="return confirm('{% trans "¿Eliminar esta línea y retirarla del stock?" %}');" title="{% trans 'Eliminar línea' %}">
                                     <i class="fas fa-trash"></i><span class="visually-hidden">{% trans 'Eliminar línea' %}</span>
@@ -74,13 +74,24 @@
                     <form class="modal-content" method="post" action="{% url 'purchase-delivery-note-lines' note.pk %}">
                         {% csrf_token %}
                         <div class="modal-header">
-                            <h5 class="modal-title" id="delivery-note-edit-title-{{ inflow.pk }}">{% trans 'Editar unidades recibidas' %}</h5>
+                            <h5 class="modal-title" id="delivery-note-edit-title-{{ inflow.pk }}">{% trans 'Editar línea del albarán' %}</h5>
                             <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="{% trans 'Cerrar' %}"></button>
                         </div>
                         <div class="modal-body">
-                            <p class="mb-3">{{ inflow.product }}</p>
-                            <label class="form-label" for="delivery-note-quantity-{{ inflow.pk }}">{% trans 'Unidades' %}</label>
-                            <input class="form-control" id="delivery-note-quantity-{{ inflow.pk }}" type="number" name="quantity_{{ inflow.pk }}" value="{{ inflow.quantity }}" min="1" step="1" required>
+                            <div class="mb-3">
+                                <label class="form-label" for="delivery-note-product-{{ inflow.pk }}">{% trans 'Producto' %}</label>
+                                <select class="form-select" id="delivery-note-product-{{ inflow.pk }}" name="product_{{ inflow.pk }}" required>
+                                    {% for product in products %}<option value="{{ product.pk }}"{% if product.pk == inflow.product_id %} selected{% endif %}>{{ product }}</option>{% endfor %}
+                                </select>
+                            </div>
+                            <div class="row g-3">
+                                <div class="col-md-6"><label class="form-label" for="delivery-note-quantity-{{ inflow.pk }}">{% trans 'Unidades' %}</label><input class="form-control" id="delivery-note-quantity-{{ inflow.pk }}" type="number" name="quantity_{{ inflow.pk }}" value="{{ inflow.quantity }}" min="1" step="1" required></div>
+                                <div class="col-md-6"><label class="form-label" for="delivery-note-unit-price-{{ inflow.pk }}">{% trans 'Coste unitario' %}</label><input class="form-control" id="delivery-note-unit-price-{{ inflow.pk }}" type="number" name="unit_price_{{ inflow.pk }}" value="{{ inflow.unit_price }}" min="0" step="0.01" required></div>
+                                <div class="col-md-6"><label class="form-label" for="delivery-note-tax-{{ inflow.pk }}">{% trans 'IVA' %}</label><input class="form-control" id="delivery-note-tax-{{ inflow.pk }}" type="number" name="tax_{{ inflow.pk }}" value="{{ inflow.tax }}" min="0" step="0.01" required></div>
+                                <div class="col-md-6"><label class="form-label" for="delivery-note-discount-{{ inflow.pk }}">{% trans 'Descuento (%)' %}</label><input class="form-control" id="delivery-note-discount-{{ inflow.pk }}" type="number" name="discount_{{ inflow.pk }}" value="{{ inflow.discount }}" min="0" step="0.01" required></div>
+                            </div>
+                            <div class="mt-3"><label class="form-label" for="delivery-note-ref-{{ inflow.pk }}">{% trans 'Referencia' %}</label><input class="form-control" id="delivery-note-ref-{{ inflow.pk }}" type="text" name="ref_{{ inflow.pk }}" value="{{ inflow.ref }}" maxlength="200"></div>
+                            <div class="mt-3"><label class="form-label" for="delivery-note-comments-{{ inflow.pk }}">{% trans 'Comentarios' %}</label><input class="form-control" id="delivery-note-comments-{{ inflow.pk }}" type="text" name="comments_{{ inflow.pk }}" value="{{ inflow.comments }}" maxlength="200"></div>
                         </div>
                         <div class="modal-footer">
                             <button type="button" class="btn btn-sm" data-bs-dismiss="modal">{% trans 'Cancelar' %}</button>

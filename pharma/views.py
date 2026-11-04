@@ -6,6 +6,7 @@ from django.db.models import Q
 from django.db.models.functions import Lower
 from django.http import HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import render, redirect, reverse
+from django.utils import timezone
 from django.template.loader import render_to_string
 
 from datetime import datetime, timedelta
@@ -59,6 +60,57 @@ def index(request):
 #        logout(request)
 #        return redirect('pharma-payment-error')
     return render(request, "index.html", {})
+
+
+def index2_context(request):
+    """Provide a small, permission-neutral operational snapshot for the new home.
+
+    Access to each destination remains protected by its own view.  The counts
+    here are intentionally limited to the current user and active warehouse so
+    the dashboard does not widen the data visible elsewhere in the app.
+    """
+    from agenda.models import Note
+    from shifts2.models import Journey
+    from store.access import active_store_company
+    from store.models import Product, PurchaseDeliveryNote
+
+    today = timezone.localdate()
+    company = active_store_company(request)
+    try:
+        patient_total = get_patients2(request)[1]
+    except Exception:
+        # Some roles (for example a donor without an assigned company) may
+        # enter the home but cannot use the patient worklist.
+        patient_total = Pacientes.objects.filter(id_user=request.user).count()
+
+    agenda_today = Note.objects.filter(
+        Q(user=request.user) | Q(employees=request.user),
+        ini_date__date=today,
+    ).distinct().count()
+
+    context = {
+        'today': today,
+        'patient_total': patient_total,
+        'agenda_today': agenda_today,
+        'journey_open': Journey.objects.filter(user=request.user, started=True).exists(),
+        'active_store_company': company,
+        'store_product_total': 0,
+        'recent_delivery_notes': 0,
+    }
+    if company is not None:
+        context.update({
+            'store_product_total': Product.objects.filter(company=company).count(),
+            'recent_delivery_notes': PurchaseDeliveryNote.objects.filter(
+                company=company,
+                document_date__gte=today - timedelta(days=7),
+            ).count(),
+        })
+    return context
+
+
+@group_required("admins", "managers", "employee", "donor")
+def index2(request):
+    return render(request, "index2.html", index2_context(request))
 
 def home(request):
     return render(request, "home.html", {})
