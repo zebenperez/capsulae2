@@ -133,7 +133,14 @@ def get_patients2(request):
     lopd = request.session["s_lopd"] if "s_lopd" in request.session else ""
 
     full_query = Q()
-    full_query &= (Q(**{'id_user__company': comp}) | Q(**{'id_user__user_companies__in': [comp]}))
+    # A share is recorded against the receiving company's manager (see
+    # patient_shared_save).  Include it here so the new patient worklist has
+    # the same visibility rules as the original patient search for both a
+    # manager and that company's employees.
+    company_query = Q(**{'id_user__company': comp}) | Q(**{'id_user__user_companies__in': [comp]})
+    if comp and comp.manager:
+        company_query |= Q(comp_shared__user=comp.manager)
+    full_query &= company_query
     if name != "":
         # A full-name search normally contains terms from both fields (for
         # example, "Antonio Villafaina").  Require each entered term to be
@@ -146,7 +153,9 @@ def get_patients2(request):
         full_query &= Q(**{'cip__icontains': cip})
     if lopd != "":
         full_query &= Q(**{'lopd__isnull': False}) if lopd == "1" else Q(**{'lopd__isnull': True})
-    items = Pacientes.objects.filter(full_query)
+    # A patient may be matched through more than one company relationship or
+    # have duplicate historical share records.  The worklist must show it once.
+    items = Pacientes.objects.filter(full_query).distinct()
     sort = request.session.get("patients2_sort", "")
     direction = request.session.get("patients2_sort_direction", "asc")
 
