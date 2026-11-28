@@ -148,3 +148,5 @@ Dockerfile
 *.gz
 output
 *.pem
+docs/**
+ops/**
