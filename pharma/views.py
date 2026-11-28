@@ -4,8 +4,9 @@ from django.core.paginator import Paginator
 #from django.contrib.auth import logout
 from django.db.models import Q
 from django.db.models.functions import Lower
-from django.http import HttpResponse, JsonResponse
+from django.http import HttpResponse, HttpResponseBadRequest, JsonResponse
 from django.shortcuts import render, redirect, reverse
+from django.utils import timezone
 from django.template.loader import render_to_string
 
 from datetime import datetime, timedelta
@@ -29,6 +30,7 @@ from django.contrib.auth.models import User
 from medication.medication_lib import get_medication
 from medication.models import PresentationsPrescriptionsAempsCache as AempsCache
 from dispensations.models import Dispensation
+from store.models import Invoice
 from .models import Pacientes, Paises, Etnia, PatientOrigin, PatientShared
 from .spd_models import Pillbox
 from .treatment_models import Tratamiento, MedicamentoTratamiento, ComplementoTratamiento
@@ -59,6 +61,57 @@ def index(request):
 #        return redirect('pharma-payment-error')
     return render(request, "index.html", {})
 
+
+def index2_context(request):
+    """Provide a small, permission-neutral operational snapshot for the new home.
+
+    Access to each destination remains protected by its own view.  The counts
+    here are intentionally limited to the current user and active warehouse so
+    the dashboard does not widen the data visible elsewhere in the app.
+    """
+    from agenda.models import Note
+    from shifts2.models import Journey
+    from store.access import active_store_company
+    from store.models import Product, PurchaseDeliveryNote
+
+    today = timezone.localdate()
+    company = active_store_company(request)
+    try:
+        patient_total = get_patients2(request)[1]
+    except Exception:
+        # Some roles (for example a donor without an assigned company) may
+        # enter the home but cannot use the patient worklist.
+        patient_total = Pacientes.objects.filter(id_user=request.user).count()
+
+    agenda_today = Note.objects.filter(
+        Q(user=request.user) | Q(employees=request.user),
+        ini_date__date=today,
+    ).distinct().count()
+
+    context = {
+        'today': today,
+        'patient_total': patient_total,
+        'agenda_today': agenda_today,
+        'journey_open': Journey.objects.filter(user=request.user, started=True).exists(),
+        'active_store_company': company,
+        'store_product_total': 0,
+        'recent_delivery_notes': 0,
+    }
+    if company is not None:
+        context.update({
+            'store_product_total': Product.objects.filter(company=company).count(),
+            'recent_delivery_notes': PurchaseDeliveryNote.objects.filter(
+                company=company,
+                document_date__gte=today - timedelta(days=7),
+            ).count(),
+        })
+    return context
+
+
+@group_required("admins", "managers", "employee", "donor")
+def index2(request):
+    return render(request, "index2.html", index2_context(request))
+
 def home(request):
     return render(request, "home.html", {})
 
@@ -80,16 +133,29 @@ def get_patients2(request):
     lopd = request.session["s_lopd"] if "s_lopd" in request.session else ""
 
     full_query = Q()
-    full_query &= (Q(**{'id_user__company': comp}) | Q(**{'id_user__user_companies__in': [comp]}))
+    # A share is recorded against the receiving company's manager (see
+    # patient_shared_save).  Include it here so the new patient worklist has
+    # the same visibility rules as the original patient search for both a
+    # manager and that company's employees.
+    company_query = Q(**{'id_user__company': comp}) | Q(**{'id_user__user_companies__in': [comp]})
+    if comp and comp.manager:
+        company_query |= Q(comp_shared__user=comp.manager)
+    full_query &= company_query
     if name != "":
-        full_query &= (Q(**{'nombre__icontains': name}) | Q(**{'apellido__icontains': name}))
+        # A full-name search normally contains terms from both fields (for
+        # example, "Antonio Villafaina").  Require each entered term to be
+        # present in either field, so terms can be supplied in either order.
+        for term in name.split():
+            full_query &= (Q(nombre__icontains=term) | Q(apellido__icontains=term))
     if nif != "":
         full_query &= Q(**{'nif__icontains': nif})
     if cip != "":
         full_query &= Q(**{'cip__icontains': cip})
     if lopd != "":
         full_query &= Q(**{'lopd__isnull': False}) if lopd == "1" else Q(**{'lopd__isnull': True})
-    items = Pacientes.objects.filter(full_query)
+    # A patient may be matched through more than one company relationship or
+    # have duplicate historical share records.  The worklist must show it once.
+    items = Pacientes.objects.filter(full_query).distinct()
     sort = request.session.get("patients2_sort", "")
     direction = request.session.get("patients2_sort_direction", "asc")
 
@@ -453,8 +519,32 @@ def patient_import_documents(request):
 def patient_view(request, patient_id):
     patient = get_or_none(Pacientes, patient_id)
     po, created = PatientOrigin.objects.get_or_create(patient=patient)
-    context = {'obj': patient, 'country_list': Paises.objects.all(), 'etnia_list': Etnia.objects.all()}
+    purchases = Invoice.objects.filter(
+        company=request.user.company,
+        typeinv="TPV",
+        client__code="PACIENTE-{}".format(patient.id),
+    )
+    context = {
+        'obj': patient,
+        'country_list': Paises.objects.all(),
+        'etnia_list': Etnia.objects.all(),
+        'tpv_purchases_count': purchases.count(),
+    }
     return render(request, "patient/patient-view.html", context)
+
+
+@group_required("admins", "managers", "employee")
+def patient_purchases(request):
+    patient = get_or_none(Pacientes, get_param(request.GET, "obj_id"))
+    if patient is None:
+        return HttpResponseBadRequest("Paciente no encontrado.")
+
+    purchases = Invoice.objects.filter(
+        company=request.user.company,
+        typeinv="TPV",
+        client__code="PACIENTE-{}".format(patient.id),
+    ).select_related("client").prefetch_related("lines__product").order_by("-date")
+    return render(request, "patient/purchases/purchases-list.html", {"obj": patient, "purchases": purchases})
 
 @group_required("admins","managers","employee")
 def patient_form(request):

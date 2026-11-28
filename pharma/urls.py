@@ -4,6 +4,7 @@ from . import telegram_views, diagnoses_views, aux_views
 
 urlpatterns = [
     path('index/', views.index, name='pharma-index'),
+    path('index2/', views.index2, name='pharma-index2'),
     path('home/', views.home, name='pharma-home'),
     path('about/', views.about, name='pharma-about'),
 
@@ -34,6 +35,7 @@ urlpatterns = [
     path('patients/view/<int:patient_id>', views.patient_view, name='patient-view'),
 
     path('patients/form/', views.patient_form, name='patient-form'),
+    path('patients/purchases/', views.patient_purchases, name='patient-purchases'),
     path('patients/qr-generate/', views.patient_qr_generate, name='patient-qr-generate'),
 
     path('patients/lopd/', views.patient_lopd, name='patient-lopd'),

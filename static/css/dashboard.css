@@ -181,3 +181,29 @@ button.btn.btn-end {
 	}
 }
 
+/* Operational home (/pharma/index2/).  All selectors are namespaced so the
+   original dashboard remains unchanged. */
+.workbench { max-width: 1280px; margin: 0 auto; padding: 1.25rem; color: #203647; }
+.workbench-hero { display: flex; justify-content: space-between; gap: 1.5rem; align-items: center; padding: 1.7rem; border: 1px solid #d9edf6; border-radius: 14px; background: linear-gradient(120deg, #f1fbff, #fff); }
+.workbench-kicker { margin: 0 0 .35rem; color: #087eb8; font-size: .78rem; font-weight: 700; letter-spacing: .045em; text-transform: uppercase; }
+.workbench h1 { margin: 0; font-size: 1.55rem; font-weight: 700; }
+.workbench-hero p:last-child { margin: .4rem 0 0; color: #5d7584; }
+.workbench-actions { display: flex; flex-wrap: wrap; gap: .55rem; justify-content: flex-end; }
+.workbench-actions .btn { white-space: nowrap; }
+.workbench-section { margin-top: 1.7rem; }
+.workbench-section-heading { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: .7rem; }
+.workbench-section-heading h2 { margin: 0; font-size: 1.05rem; font-weight: 700; }
+.workbench-section-heading span { color: #6a7f8b; font-size: .8rem; }
+.workbench-grid { display: grid; gap: .85rem; }
+.workbench-today-grid { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+.workbench-area-grid { grid-template-columns: repeat(auto-fit, minmax(245px, 1fr)); }
+.workbench-card, .workbench-panel { border: 1px solid #e1eaee; border-radius: 10px; background: #fff; box-shadow: 0 3px 12px rgba(31, 66, 84, .05); }
+.workbench-card-link { display: flex; align-items: center; gap: .8rem; min-height: 112px; padding: 1rem; color: inherit; text-decoration: none; transition: transform .15s ease, box-shadow .15s ease; }
+.workbench-card-link:hover { color: inherit; box-shadow: 0 8px 20px rgba(31, 66, 84, .12); transform: translateY(-2px); }
+.workbench-icon { display: grid; width: 40px; height: 40px; place-items: center; flex: 0 0 40px; border-radius: 10px; font-size: 1.05rem; }
+.icon-agenda { color: #087eb8; background: #e9f7fd; }.icon-shifts { color: #9a6700; background: #fff6dd; }.icon-spd { color: #9b3a86; background: #fbeef8; }.icon-tpv { color: #197544; background: #eaf8f0; }
+.workbench-card span, .workbench-card small { display: block; color: #617784; font-size: .78rem; }.workbench-card strong { display: block; font-size: 1.1rem; }.workbench-arrow { margin-left: auto; color: #7b939f; font-size: .75rem; }
+.workbench-panel { display: flex; min-height: 190px; padding: 1.15rem; flex-direction: column; }.workbench-panel-heading { display: flex; align-items: center; gap: .7rem; }.workbench-panel-heading > i { color: #087eb8; font-size: 1.2rem; }.workbench-panel h3 { margin: 0; font-size: 1rem; font-weight: 700; }.workbench-panel p { margin: .15rem 0 0; color: #6a7f8b; font-size: .78rem; }
+.workbench-metric { margin: auto 0 .85rem; }.workbench-metric strong { display: block; font-size: 1.65rem; line-height: 1; }.workbench-metric span { color: #647b88; font-size: .78rem; }.workbench-panel > a, .workbench-links a { color: #087eb8; font-size: .85rem; font-weight: 600; text-decoration: none; }.workbench-links { display: grid; gap: .5rem; margin: auto 0 .2rem; }
+@media screen and (max-width: 640px) { .workbench { padding: .8rem; }.workbench-hero { padding: 1.15rem; align-items: flex-start; flex-direction: column; }.workbench-actions { justify-content: flex-start; }.workbench-section-heading span { display: none; } }
+
