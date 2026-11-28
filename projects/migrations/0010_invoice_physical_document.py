@@ -2,8 +2,11 @@
 
 from django.db import migrations, models
 
+from ._history import ProductionEquivalent
 
-class Migration(migrations.Migration):
+
+class Migration(ProductionEquivalent):
+    production_equivalent = "0008_auto_20260708_0005"
 
     dependencies = [
         ("projects", "0009_supplier"),

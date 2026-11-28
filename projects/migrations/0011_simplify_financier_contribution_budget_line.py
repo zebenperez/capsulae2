@@ -4,6 +4,8 @@ from django.db import migrations, models
 from django.db.models import F
 import django.db.models.deletion
 
+from ._history import ProductionEquivalent
+
 
 def move_contribution_targets_to_budget_line(apps, schema_editor):
     FinancierContribution = apps.get_model("projects", "FinancierContribution")
@@ -12,7 +14,8 @@ def move_contribution_targets_to_budget_line(apps, schema_editor):
     )
 
 
-class Migration(migrations.Migration):
+class Migration(ProductionEquivalent):
+    production_equivalent = "0009_auto_20260820_1910"
 
     dependencies = [
         ("projects", "0010_invoice_physical_document"),

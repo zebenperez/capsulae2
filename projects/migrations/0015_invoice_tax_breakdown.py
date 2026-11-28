@@ -5,6 +5,8 @@ from decimal import Decimal
 from django.db import migrations, models
 from django.db.models import Q
 
+from ._history import ProductionEquivalent
+
 
 def copy_existing_taxes_to_iva(apps, schema_editor):
     Invoice = apps.get_model("projects", "Invoice")
@@ -18,7 +20,8 @@ def clear_iva_copied_from_existing_taxes(apps, schema_editor):
     )
 
 
-class Migration(migrations.Migration):
+class Migration(ProductionEquivalent):
+    production_equivalent = "0010_auto_20260916_1710"
 
     dependencies = [
         ("projects", "0014_remove_budgetline_modified_budget"),

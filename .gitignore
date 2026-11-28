@@ -136,6 +136,9 @@ media
 # Include the dependency chain for the pending-import schema correction.
 !projects/migrations/00[01][0-9]_*.py
 !projects/migrations/0020_pending_import_extracted_data_text.py
+!projects/migrations/0021_reconcile_project_histories.py
+!projects/migrations/_history.py
+!projects/migrations/_production/
 *.deprecated
 logs.txt
 *.sh
@@ -144,3 +147,4 @@ logs.txt
 Dockerfile
 *.gz
 output
+*.pem

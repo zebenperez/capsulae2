@@ -2,8 +2,11 @@ import django.db.models.deletion
 import django.utils.timezone
 from django.db import migrations, models
 
+from ._history import ProductionEquivalent
 
-class Migration(migrations.Migration):
+
+class Migration(ProductionEquivalent):
+    production_equivalent = "0011_auto_20260917_2201"
     dependencies = [("projects", "0016_payment_treasury")]
 
     operations = [

@@ -4,8 +4,11 @@ import uuid
 from django.conf import settings
 from django.db import migrations, models
 
+from ._history import ProductionEquivalent
 
-class Migration(migrations.Migration):
+
+class Migration(ProductionEquivalent):
+    production_equivalent = "0011_auto_20260917_2201"
     dependencies = [
         migrations.swappable_dependency(settings.AUTH_USER_MODEL),
         ("projects", "0017_payment_obligation_allocation"),
