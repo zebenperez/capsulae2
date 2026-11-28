@@ -5871,3 +5871,38 @@
         width: 100%;
     }
 }
+
+/* Budget execution and non-blocking allocation forecasts */
+.budget-figures {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+    gap: .5rem 1rem;
+    margin: .75rem 0;
+}
+.budget-figures dt, .project-money-cell small, .dashboard-project-deviation {
+    display: block;
+    font-size: .8rem;
+    font-weight: 500;
+}
+.budget-figures dd { margin: 0; font-weight: 700; }
+.budget-forecast {
+    background: #f6f7fa;
+    border-radius: .5rem;
+    color: #123f47;
+    margin-top: .75rem;
+    padding: .8rem 1rem;
+}
+.budget-warning {
+    align-items: baseline;
+    background: #fff3da;
+    border-inline-start: 3px solid #bb730a;
+    color: #70450a;
+    display: flex;
+    gap: .6rem;
+    padding: .65rem .8rem;
+}
+.budget-negative, .project-budget-kpi .project-stat-value.budget-negative { color: #a32838; }
+.dashboard-bar-fill.budget-overrun { background: #a32838; }
+.dashboard-donut.budget-overrun { --project-primary: #a32838; }
+.dashboard-project-deviation { grid-column: 1 / -1; }
+.project-budget-items .project-money-cell small { white-space: normal; }

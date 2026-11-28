@@ -1,4 +1,4 @@
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 from django import template
 from django.utils.safestring import mark_safe
@@ -56,3 +56,11 @@ def decimal_input(value):
     except (InvalidOperation, ValueError):
         return value
     return "{:.2f}".format(amount)
+
+
+@register.filter
+def budget_percent(value):
+    if value is None or value == "":
+        return "—"
+    rounded = Decimal(value).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return format(rounded, "f").rstrip("0").rstrip(".").replace(".", ",") + " %"

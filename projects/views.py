@@ -10,11 +10,12 @@ from django.core.paginator import Paginator
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models.deletion import ProtectedError
-from django.db.models import Count, DecimalField, F, Q, Sum, Value
+from django.db.models import Count, DecimalField, F, Prefetch, Q, Sum, Value, prefetch_related_objects
 from django.db.models.functions import Coalesce
 from django.http import FileResponse, HttpResponse, JsonResponse
 from django.shortcuts import render, redirect, reverse
 from django.utils import timezone
+from django.utils.translation import gettext as _
 from django.views.decorators.clickjacking import xframe_options_exempt
 
 from capsulae2.decorators import group_required
@@ -32,6 +33,7 @@ from .models import (
     Income,
     Invoice,
     InvoiceAllocation,
+    PaymentObligation,
     PaymentObligationAllocation,
     InvoiceStatus,
     InvoiceStatusChange,
@@ -45,6 +47,7 @@ from .models import (
     Supplier,
     Text,
 )
+from .services.budget import BudgetExecution, ZERO, allocation_amount, allocation_percentage_bounds, project_budgets
 from .services.invoice_ai import InvoiceExtractionError, extract_invoice_data
 from .services.invoice_documents import (
     ALLOWED_INVOICE_DOCUMENT_TYPES,
@@ -180,7 +183,12 @@ def get_invoice_context(user, params=None):
         query = filters["invoice_q"]
         if query:
             supplier_ids = Supplier.objects.filter(name__icontains=query).values_list("nif", flat=True)
-            invoices = invoices.filter(Q(number__icontains=query) | Q(locator__icontains=query) | Q(invoice_code__icontains=query) | Q(provider_tax_id__icontains=query) | Q(provider_tax_id__in=supplier_ids))
+            matches = Q(number__icontains=query) | Q(locator__icontains=query) | Q(invoice_code__icontains=query)
+            matches |= Q(provider_tax_id__icontains=query) | Q(provider_tax_id__in=supplier_ids)
+            tax_id = normalize_tax_id(query)
+            if tax_id and tax_id != query.upper():
+                matches |= Q(provider_tax_id__icontains=tax_id)
+            invoices = invoices.filter(matches)
     else:
         invoices = invoices.none()
     return {
@@ -192,17 +200,9 @@ def get_invoice_context(user, params=None):
 
 def get_invoice_allocation_wizard_context(user, invoice):
     projects_qs = get_projects(user).order_by("name")
-    project_ids = list(projects_qs.values_list("id", flat=True))
-    budget_lines = (
-        BudgetLine.objects.filter(project_id__in=project_ids)
-        .annotate(child_count=Count("child_lines"))
-        .filter(child_count=0)
-        .select_related("project", "parent")
-        .order_by("project__name", "code", "name")
-    )
-    for budget_line in budget_lines:
-        budget_line.invoice_allocation_available = max(budget_line.available_balance, Decimal("0.00"))
-    activities = Activity.objects.filter(project_id__in=project_ids).select_related("project").order_by("project__name", "name")
+    reports = project_budgets(projects_qs)
+    budget_lines = [line for project in projects_qs for line in reports[project.pk].leaves]
+    activities = Activity.objects.filter(project_id__in=reports).select_related("project").order_by("project__name", "name")
     remaining_amount = invoice.pending_amount if invoice else Decimal("0.00")
     allocated_amount = invoice.allocated_amount if invoice else Decimal("0.00")
     total_amount = invoice.total_amount if invoice else Decimal("0.00")
@@ -214,6 +214,7 @@ def get_invoice_allocation_wizard_context(user, invoice):
         "allocated_amount": allocated_amount,
         "allocated_amount_display": format_decimal(allocated_amount),
         "total_amount_display": format_decimal(total_amount),
+        "percentage_bounds": allocation_percentage_bounds(total_amount, remaining_amount),
         "remaining_amount": remaining_amount,
         "remaining_amount_display": format_decimal(remaining_amount),
     }
@@ -279,8 +280,6 @@ def validation_error_payload(error):
 
 
 def get_payment_obligations(params=None):
-    from .models import PaymentObligation
-
     params = params or {}
     ordering = params.get("ordering") or "due_asc"
     ordering_map = {
@@ -308,7 +307,7 @@ def get_payment_obligations(params=None):
         obligations = obligations.filter(payment_type=payment_type)
     project_id = params.get("project") or ""
     if project_id:
-        obligations = obligations.filter(Q(project_id=project_id) | Q(allocations__project_id=project_id)).distinct()
+        obligations = obligations.filter(Q(project_id=project_id) | Q(invoice__allocations__project_id=project_id) | Q(invoice__isnull=True, allocations__project_id=project_id)).distinct()
     financier_id = params.get("financier") or ""
     if financier_id:
         obligations = obligations.filter(financier_id=financier_id)
@@ -324,13 +323,17 @@ def get_payment_obligations(params=None):
     return obligations
 
 
+def treasury_obligations():
+    return PaymentObligation.objects.exclude(status="cancelled").annotate(report_paid=Sum("cash_outflows__amount"))
+
+
 def get_payment_summary():
-    from .models import CashOutflow, PaymentObligation, PaymentObligationStatus
+    from .models import CashOutflow
 
     today = timezone.localdate()
     month_start = today.replace(day=1)
     next_month = (month_start + timedelta(days=32)).replace(day=1)
-    obligations = list(PaymentObligation.objects.exclude(status=PaymentObligationStatus.CANCELLED))
+    obligations = list(treasury_obligations())
     month_outflows = CashOutflow.objects.filter(payment_date__gte=month_start, payment_date__lt=next_month)
     pending_total = sum((obligation.amount_pending for obligation in obligations), Decimal("0.00"))
     pending_count = sum(1 for obligation in obligations if obligation.amount_pending > 0)
@@ -380,6 +383,11 @@ def get_payment_treasury_context(params=None):
     obligations_url = reverse("projects") + "?" + urlencode(dict(tab_params, tab="obligations"))
     treasury_url = reverse("projects") + "?" + urlencode(dict(tab_params, tab="treasury"))
     page_items = list(payment_page.object_list)
+    prefetch_related_objects(
+        page_items, "cash_outflows",
+        Prefetch("allocations", queryset=PaymentObligationAllocation.objects.select_related("project")),
+        Prefetch("invoice__allocations", queryset=InvoiceAllocation.objects.select_related("project")),
+    )
     tax_ids = {normalize_tax_id(item.creditor) for item in page_items}
     tax_ids.update(normalize_tax_id(item.invoice.provider_tax_id) for item in page_items if item.invoice_id)
     suppliers = {normalize_tax_id(supplier.nif): supplier for supplier in Supplier.objects.filter(nif__in=tax_ids)}
@@ -389,11 +397,13 @@ def get_payment_treasury_context(params=None):
             supplier = suppliers.get(normalize_tax_id(item.invoice.provider_tax_id))
         item.creditor_name = supplier.name if supplier else item.creditor
         item.creditor_tax_id = supplier.nif if supplier else ""
-        allocations = list(item.invoice.allocations.select_related("project")) if item.invoice_id else list(item.allocations.select_related("project"))
+        item.report_paid = sum((outflow.amount for outflow in item.cash_outflows.all()), ZERO)
+        allocations = item.invoice.allocations.all() if item.invoice_id else item.allocations.all()
         item.budget_allocation_amount = sum((allocation.allocated_amount for allocation in allocations), Decimal("0.00"))
         names = list(dict.fromkeys(allocation.project.name for allocation in allocations))
         item.project_names = ", ".join(names) or (item.project.name if item.project_id else "—")
-        item.can_delete = not item.cash_outflows.exists() and not item.allocations.exists()
+        item.can_delete = not item.cash_outflows.all() and not item.allocations.all()
+        item.can_allocate = not item.invoice_id and item.status != "cancelled" and item.budget_allocation_amount < item.amount
     groups = get_treasury_forecast_groups(today)
     upcoming = sorted((item for group in groups if group["code"] != "overdue" for item in group["items"]), key=lambda item: (item.expected_payment_date, item.pk))[:5]
     return {
@@ -424,8 +434,6 @@ def get_payment_treasury_context(params=None):
 
 
 def get_treasury_forecast_groups(today=None):
-    from .models import PaymentObligation, PaymentObligationStatus
-
     today = today or timezone.localdate()
     groups = [
         ("overdue", "Vencidas", None, today - timedelta(days=1)),
@@ -436,7 +444,7 @@ def get_treasury_forecast_groups(today=None):
     ]
     obligations = [
         obligation
-        for obligation in PaymentObligation.objects.exclude(status=PaymentObligationStatus.CANCELLED).order_by("expected_payment_date")
+        for obligation in treasury_obligations().order_by("expected_payment_date")
         if obligation.amount_pending > 0
     ]
     rows = []
@@ -460,20 +468,21 @@ def get_treasury_forecast_groups(today=None):
 
 def get_projects_dashboard_context(user, payment_params=None):
     projects_qs = get_projects(user)
-    project_ids = list(projects_qs.values_list("id", flat=True))
+    projects_by_name = list(projects_qs.order_by("name"))
+    reports = project_budgets(projects_by_name)
+    project_ids = list(reports)
     projects_total = len(project_ids)
-    active_projects = projects_qs.filter(status=ProjectStatus.ACTIVE).count()
-    approved_budget = decimal_sum(projects_qs, "approved_budget")
-    executed_budget = decimal_sum(InvoiceAllocation.objects.filter(project_id__in=project_ids), "allocated_amount")
-    executed_budget += decimal_sum(PaymentObligationAllocation.objects.filter(project_id__in=project_ids), "allocated_amount")
-    pending_budget = max(approved_budget - executed_budget, Decimal("0.00"))
-    execution_percentage = percent_value(executed_budget, approved_budget)
-    execution_angle = int((execution_percentage * Decimal("3.6")).quantize(Decimal("1")))
+    active_projects = sum(project.status == ProjectStatus.ACTIVE for project in projects_by_name)
+    approved_budget = sum((project.approved_budget for project in projects_by_name), ZERO)
+    executed_budget = sum((report.execution.spent for report in reports.values()), ZERO)
+    execution = BudgetExecution(approved_budget, executed_budget)
+    pending_budget = execution.balance
+    execution_percentage = execution.execution_percentage
+    execution_angle = int((execution.bar_percentage * Decimal("3.6")).quantize(Decimal("1")))
 
     activities_qs = Activity.objects.filter(project_id__in=project_ids)
     indicators_qs = Indicator.objects.filter(objective__project_id__in=project_ids)
 
-    invoices_qs = Invoice.objects.all()
     activities_total = activities_qs.count()
     indicators_total = indicators_qs.count()
 
@@ -536,24 +545,16 @@ def get_projects_dashboard_context(user, payment_params=None):
             "percentage": percent_value(amount, approved_budget),
         })
 
-    project_execution = []
-    for project in projects_qs.order_by("name")[:8]:
-        executed = project.executed_budget
-        project_execution.append({
-            "project": project,
-            "executed_percentage": percent_value(executed, project.approved_budget),
-            "executed": executed,
-            "pending": max(project.approved_budget - executed, Decimal("0.00")),
-        })
-
+    project_execution = [{"project": project, "report": reports[project.pk]}
+                         for project in projects_by_name[:8]]
     invoice_items = get_recent_invoices(user)
     latest_invoices = invoice_items[:5]
-    pending_invoices = sum(1 for invoice in invoices_qs if invoice.pending_amount > 0)
+    pending_invoices = get_recent_invoices(user, all_dates=True).filter(total_amount__gt=F("allocated_amount_total")).count()
     delayed_activities = activities_qs.filter(status=ProgressStatus.DELAYED).count()
     stale_indicators = indicators_qs.filter(last_update__isnull=True).count() if indicators_total else 0
 
     context = {
-        "items": projects_qs.order_by("name"),
+        "items": projects_by_name,
         "financiers": get_financiers(),
         "suppliers": get_suppliers(),
         "invoices": invoice_items,
@@ -565,6 +566,7 @@ def get_projects_dashboard_context(user, payment_params=None):
         "pending_budget": pending_budget,
         "execution_percentage": execution_percentage,
         "execution_angle": execution_angle,
+        "execution": execution,
         "activities_total": activities_total,
         "activities_in_progress": activities_qs.filter(status=ProgressStatus.IN_PROGRESS).count(),
         "indicators_total": indicators_total,
@@ -820,6 +822,10 @@ def invoice_traceability(request):
     invoice = get_or_none(Invoice, get_param(request.GET, "invoice_id"))
     if invoice == None:
         return HttpResponse("Factura no encontrada.", status=404)
+    return render_invoice_traceability(request, invoice)
+
+
+def render_invoice_traceability(request, invoice):
     return render(request, "projects/invoice-traceability.html", {
         "invoice": invoice,
         "status_changes": invoice.status_changes.select_related("changed_by"),
@@ -978,7 +984,7 @@ def invoice_remove(request):
         obj = get_or_none(Invoice, get_param(request.GET, "obj_id")) if get_param(request.GET, "obj_id") else None
         if obj == None:
             return HttpResponse("Factura no encontrada.", status=404)
-        if obj.allocations.exists():
+        if obj.allocations.exists() or obj.payment_obligations.filter(allocations__isnull=False).exists():
             return HttpResponse("No se puede eliminar una factura con imputaciones.", status=400)
 
         if obj.physical_document:
@@ -1065,7 +1071,7 @@ def payment_form(request):
 
 @group_required("admins","managers", "employee")
 def payment_save(request):
-    from .models import PaymentObligation, PaymentObligationDocument
+    from .models import PaymentObligationDocument
     from .payment_forms import PaymentObligationForm
 
     try:
@@ -1079,6 +1085,10 @@ def payment_save(request):
         obligation = form.save(commit=False)
         obligation.full_clean()
         with transaction.atomic():
+            if obligation.pk:
+                previous = PaymentObligation.objects.select_for_update().get(pk=obligation.pk)
+                if previous.invoice_id != obligation.invoice_id and previous.allocations.exclude(project__in=get_projects(request.user)).exists():
+                    return JsonResponse({"message": "Sin acceso a los proyectos de esta imputación."}, status=403)
             obligation.save()
             document = form.cleaned_data.get("document")
             if document:
@@ -1095,8 +1105,6 @@ def payment_save(request):
 
 @group_required("admins","managers", "employee")
 def payment_detail(request):
-    from .models import PaymentObligation
-
     obj = get_or_none(PaymentObligation, get_param(request.GET, "obj_id"))
     if obj == None:
         return HttpResponse("Obligación de pago no encontrada.", status=404)
@@ -1107,9 +1115,8 @@ def payment_detail(request):
 
 
 @group_required("admins", "managers", "employee")
-def payment_allocation_manage(request):
-    from .models import PaymentObligation
-    from .payment_forms import PaymentAllocationEditForm
+def payment_allocation_manage(request, invoice_allocation=False):
+    from .payment_forms import InvoiceAllocationEditForm, PaymentAllocationEditForm
 
     if request.method not in ("GET", "POST"):
         return HttpResponse(status=405)
@@ -1117,39 +1124,53 @@ def payment_allocation_manage(request):
     action = params.get("action", "edit")
     if action not in ("edit", "delete"):
         return HttpResponse("Acción no válida.", status=400, content_type="text/plain")
+    if invoice_allocation:
+        permission = "delete_invoiceallocation" if action == "delete" else "change_invoiceallocation"
+        if not request.user.has_perm("projects." + permission):
+            return HttpResponse(status=403)
+        model, form_class = InvoiceAllocation, InvoiceAllocationEditForm
+    else:
+        model, form_class = PaymentObligationAllocation, PaymentAllocationEditForm
     try:
         with transaction.atomic():
-            allocation = PaymentObligationAllocation.objects.get(pk=params.get("allocation_id"))
-            obligation = PaymentObligation.objects.select_for_update().get(pk=allocation.payment_obligation_id)
+            allocation = model.objects.get(pk=params.get("allocation_id"))
+            if invoice_allocation:
+                document = Invoice.objects.select_for_update().get(pk=allocation.invoice_id)
+            else:
+                document = PaymentObligation.objects.select_for_update().get(pk=allocation.payment_obligation_id)
+                if document.invoice_id:
+                    raise ValidationError("Las imputaciones de una obligación con factura se gestionan desde la factura.")
             project = get_projects(request.user).select_for_update().get(pk=allocation.project_id)
-            allocation = PaymentObligationAllocation.objects.select_for_update().get(pk=allocation.pk)
+            allocation = model.objects.select_for_update().get(pk=allocation.pk, project=project)
             if project.status != ProjectStatus.ACTIVE:
                 raise ValidationError("Solo se pueden modificar o eliminar imputaciones de proyectos activos.")
-            form = PaymentAllocationEditForm(request.POST if request.method == "POST" and action == "edit" else None, instance=allocation)
+            form = form_class(request.POST if request.method == "POST" and action == "edit" else None, instance=allocation)
             if request.method == "POST":
-                # Serialize balance changes with other operations on this budget line.
-                BudgetLine.objects.select_for_update().get(pk=allocation.budget_line_id)
                 if action == "delete":
                     allocation.delete()
                 else:
                     if not form.is_valid():
                         return HttpResponse(form_errors_text(form), status=400, content_type="text/plain")
                     form.save()
-                return render(request, "projects/payment-detail.html", {"obj": obligation, "cash_outflows": obligation.cash_outflows.all()})
-            return render(request, "projects/payment-allocation-manage.html", {"allocation": allocation, "form": form, "action": action})
+                if invoice_allocation:
+                    return render_invoice_traceability(request, document)
+                return render(request, "projects/payment-detail.html", {"obj": document, "cash_outflows": document.cash_outflows.all()})
+            pending = document.pending_amount if invoice_allocation else document.unallocated_amount
+            form.fields["allocated_amount"].widget.attrs.update(min="0.01", max=str(pending + allocation.allocated_amount))
+            return render(request, "projects/payment-allocation-manage.html", {
+                "allocation": allocation, "form": form, "action": action, "invoice_allocation": invoice_allocation,
+            })
     except ValidationError as error:
         return HttpResponse(" ".join(error.messages), status=400, content_type="text/plain")
-    except (ValueError, TypeError, PaymentObligationAllocation.DoesNotExist, PaymentObligation.DoesNotExist, Project.DoesNotExist):
-        return HttpResponse("Imputación no encontrada o sin permiso de acceso.", status=404, content_type="text/plain")
+    except (ValueError, TypeError, model.DoesNotExist, Invoice.DoesNotExist, PaymentObligation.DoesNotExist, Project.DoesNotExist):
+        return HttpResponse("Imputación no encontrada o sin permiso de acceso.", status=404)
     except Exception:
-        logger.exception("Payment allocation update failed")
-        return HttpResponse("No se pudo modificar la imputación. Comunícalo al administrador.", status=500, content_type="text/plain")
+        logger.exception("Allocation update failed")
+        return HttpResponse("No se pudo modificar la imputación.", status=500, content_type="text/plain")
 
 
 @group_required("admins", "managers", "employee")
 def payment_allocation_wizard(request):
-    from .models import PaymentObligation
-
     obligation = get_or_none(PaymentObligation, request.GET.get("obj_id"))
     if obligation is None:
         return HttpResponse("Obligación no encontrada.", status=404, content_type="text/plain")
@@ -1163,6 +1184,7 @@ def payment_allocation_wizard(request):
         "allocated_amount_display": format_decimal(obligation.allocated_amount),
         "total_amount_display": format_decimal(obligation.amount),
         "remaining_amount": obligation.unallocated_amount,
+        "percentage_bounds": allocation_percentage_bounds(obligation.amount, obligation.unallocated_amount),
         "remaining_amount_display": format_decimal(obligation.unallocated_amount),
     })
     return render(request, "projects/invoice-allocation-wizard.html", context)
@@ -1170,8 +1192,6 @@ def payment_allocation_wizard(request):
 
 @group_required("admins", "managers", "employee")
 def payment_allocation_save(request):
-    from .models import PaymentObligation
-
     if request.method != "POST":
         return HttpResponse(status=405)
     try:
@@ -1182,16 +1202,7 @@ def payment_allocation_save(request):
             activity = None
             if request.POST.get("activity"):
                 activity = Activity.objects.get(pk=request.POST["activity"], project=project)
-            mode = request.POST.get("allocation_mode", "amount")
-            if mode not in ("amount", "percentage"):
-                raise ValidationError("Modo de imputación no válido.")
-            amount = Decimal(request.POST.get("allocated_percentage" if mode == "percentage" else "allocated_amount", "0").replace(",", "."))
-            if not amount.is_finite() or amount <= 0:
-                raise ValidationError("Introduce un importe o porcentaje mayor que cero.")
-            if mode == "percentage":
-                if amount > 100:
-                    raise ValidationError("El porcentaje no puede superar el 100%.")
-                amount = (obligation.amount * amount / Decimal("100")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            amount = requested_allocation(request.POST, obligation.amount, obligation.unallocated_amount)
             PaymentObligationAllocation.objects.create(payment_obligation=obligation, project=project, budget_line=line, activity=activity, allocated_amount=amount)
         return render(request, "projects/payment-list.html", get_payment_treasury_context({}))
     except ValidationError as error:
@@ -1205,8 +1216,6 @@ def payment_allocation_save(request):
 
 @group_required("admins","managers", "employee")
 def payment_remove(request):
-    from .models import PaymentObligation
-
     try:
         obj = get_or_none(PaymentObligation, get_param(request.GET, "obj_id"))
         if obj == None:
@@ -1328,6 +1337,76 @@ def invoice_allocation_wizard(request):
     return render(request, "projects/invoice-allocation-wizard.html", get_invoice_allocation_wizard_context(request.user, invoice))
 
 
+def requested_allocation(params, total, pending):
+    mode = params.get("allocation_mode", "amount")
+    key = "allocated_percentage" if mode == "percentage" else "allocated_amount"
+    return allocation_amount(mode, params.get(key), total, pending)
+
+
+@group_required("admins", "managers", "employee")
+def allocation_preview(request):
+    params = request.GET
+    project_id = params.get("project", "")
+    project = get_projects(request.user).filter(pk=project_id).first() if project_id.isdecimal() else None
+    if project is None:
+        return HttpResponse("Proyecto no disponible.", status=404)
+    report = project_budgets([project])[project.pk]
+    line = next((item for item in report.leaves if str(item.pk) == params.get("budget_line")), None)
+    if line is None:
+        return HttpResponse("Selecciona una partida del proyecto.", status=400)
+    if params.get("payment_obligation_id"):
+        document = get_or_none(PaymentObligation, params["payment_obligation_id"])
+        if not document or document.invoice_id or document.status == "cancelled":
+            return HttpResponse("Obligación no disponible para imputar.", status=400)
+        total, pending = document.amount, document.unallocated_amount
+    else:
+        document = get_or_none(Invoice, params.get("invoice_id"))
+        if not document:
+            return HttpResponse("Factura no encontrada.", status=404)
+        total, pending = document.total_amount, document.pending_amount
+    previous = None
+    if params.get("allocation_id"):
+        if project.status != ProjectStatus.ACTIVE:
+            return HttpResponse(status=403)
+        if isinstance(document, Invoice) and not request.user.has_perm("projects.change_invoiceallocation"):
+            return HttpResponse(status=403)
+        if not params["allocation_id"].isdecimal():
+            return HttpResponse(status=400)
+        previous = document.allocations.filter(pk=params["allocation_id"], project=project).first()
+        if previous is None:
+            return HttpResponse(status=404)
+        pending += previous.allocated_amount
+    try:
+        amount = requested_allocation(params, total, pending)
+    except ValidationError as error:
+        return HttpResponse(" ".join(error.messages), status=400, content_type="text/plain")
+    old_amount = previous.allocated_amount if previous else ZERO
+    old_ancestors = set()
+    if previous:
+        source = report.by_id[previous.budget_line_id]
+        while source:
+            old_ancestors.add(source.pk)
+            source = source.parent
+
+    def forecast_for(item):
+        return item.execution.after(amount - (old_amount if item.pk in old_ancestors else ZERO))
+
+    warnings = []
+    parent = line.parent
+    while parent:
+        forecast = forecast_for(parent)
+        if forecast.deficit > parent.execution.deficit:
+            warnings.append((parent.full_code + " · " + parent.name, forecast))
+        parent = parent.parent
+    project_forecast = report.execution.after(amount - old_amount)
+    if project_forecast.deficit > report.execution.deficit:
+        warnings.append((_("Proyecto") + " · " + project.name, project_forecast))
+    return render(request, "projects/allocation-forecast.html", {
+        "current": line.execution, "result": forecast_for(line), "editing": previous is not None,
+        "remaining": pending - amount, "warnings": warnings,
+    })
+
+
 @group_required("admins","managers", "employee")
 def invoice_allocation_save(request):
     try:
@@ -1353,32 +1432,11 @@ def invoice_allocation_save(request):
         if activity != None and activity.project_id != project.id:
             return HttpResponse("La actividad debe pertenecer al proyecto seleccionado.", status=400)
 
-        allocation_mode = get_param(request.GET, "allocation_mode", "amount")
-        max_available = min(invoice.pending_amount, max(selected_budget_line.available_balance, Decimal("0.00")))
-        if allocation_mode == "percentage":
-            allocated_percentage = parse_decimal(get_param(request.GET, "allocated_percentage"))
-            if allocated_percentage <= 0:
-                return HttpResponse("El porcentaje a imputar debe ser mayor que cero.", status=400)
-            allocated_amount = ((invoice.total_amount * allocated_percentage) / Decimal("100")).quantize(
-                Decimal("0.01"),
-                rounding=ROUND_HALF_UP,
-            )
-        else:
-            allocated_amount = parse_decimal(get_param(request.GET, "allocated_amount"))
-        if allocated_amount <= 0:
-            return HttpResponse("El importe a imputar debe ser mayor que cero.", status=400)
-        if allocated_amount > max_available:
-            return HttpResponse("No se puede imputar más que el máximo disponible para esta factura y partida.", status=400)
-
-        allocation = InvoiceAllocation(
-            invoice=invoice,
-            project=project,
-            activity=activity,
-            budget_line=selected_budget_line,
-            allocated_amount=allocated_amount,
-        )
-        allocation.full_clean()
-        allocation.save()
+        with transaction.atomic():
+            invoice = Invoice.objects.select_for_update().get(pk=invoice.pk)
+            amount = requested_allocation(request.GET, invoice.total_amount, invoice.pending_amount)
+            InvoiceAllocation.objects.create(invoice=invoice, project=project, activity=activity,
+                                             budget_line=selected_budget_line, allocated_amount=amount)
         return render(request, "projects/invoice-list.html", get_invoice_context(request.user))
     except ValidationError as e:
         if hasattr(e, "message_dict"):
@@ -1428,7 +1486,7 @@ def get_project_financiers_context(project):
     committed_amount = decimal_sum(project_financiers, "committed_amount")
     granted_amount = decimal_sum(project_financiers, "granted_amount")
     disbursed_amount = decimal_sum(project_financiers, "disbursed_amount")
-    pending_execution = max((project.approved_budget or Decimal("0.00")) - project.executed_budget, Decimal("0.00"))
+    pending_execution = project.budget_execution.balance
     return {
         "obj": project,
         "project_financiers": project_financiers,
@@ -1594,18 +1652,10 @@ def project_budget(request):
     return render(request, "project/budget/budget-list.html", {'obj': project})
 
 def get_budget_lines_context(project):
-    budget_lines = list(project.budget_lines.filter(parent__isnull=True).order_by("code", "name"))
-    sub_lines = list(project.budget_lines.filter(parent__isnull=False).select_related("parent").order_by("code", "name"))
-    children_by_parent = {}
-    for sub_line in sub_lines:
-        children_by_parent.setdefault(sub_line.parent_id, []).append(sub_line)
-    allocation_totals = {
-        row["budget_line_id"]: row["amount"] or Decimal("0.00")
-        for row in project.invoice_allocations.values("budget_line_id").annotate(amount=Sum("allocated_amount"))
-    }
-    for row in project.payment_allocations.values("budget_line_id").annotate(amount=Sum("allocated_amount")):
-        key = row["budget_line_id"]
-        allocation_totals[key] = allocation_totals.get(key, Decimal("0.00")) + row["amount"]
+    report = project_budgets([project])[project.pk]
+    children_by_parent = report.children
+    budget_lines = children_by_parent[None]
+    sub_lines = [line for line in report.lines if line.parent_id]
     contribution_totals = {}
     for row in project.financier_contributions.values("budget_line_id", "financier_id").annotate(amount=Sum("amount")):
         budget_line_id = row["budget_line_id"]
@@ -1637,11 +1687,6 @@ def get_budget_lines_context(project):
             return sum((child.approved_budget for child in children), Decimal("0.00"))
         return budget_line.approved_budget
 
-    def executed_amount_for(budget_line):
-        children = children_by_parent.get(budget_line.id, [])
-        child_total = sum((executed_amount_for(child) for child in children), Decimal("0.00"))
-        return allocation_totals.get(budget_line.id, Decimal("0.00")) + child_total
-
     def financed_amounts_by_financier_for(budget_line):
         children = children_by_parent.get(budget_line.id, [])
         if not children:
@@ -1653,25 +1698,12 @@ def get_budget_lines_context(project):
                 totals[financier_id] = totals.get(financier_id, Decimal("0.00")) + amount
         return totals
 
-    def display_available_balance_for(budget_line):
-        children = children_by_parent.get(budget_line.id, [])
-        if not children:
-            return budget_line.approved_budget - allocation_totals.get(budget_line.id, Decimal("0.00"))
-
-        return sum(
-            (display_available_balance_for(child) for child in children),
-            Decimal("0.00"),
-        )
-
     def prepare_budget_line_row(budget_line):
         child_count = len(children_by_parent.get(budget_line.id, []))
         budget_line.child_line_count = child_count
         budget_line.can_assign_financing = child_count == 0
         budget_line.has_child_lines = child_count > 0
-        budget_line.available_balance_label = "Saldo disponible" if budget_line.can_assign_financing else "Disponible acumulado"
         budget_line.display_assigned_budget = assigned_budget_display_for(budget_line)
-        budget_line.display_executed_amount = executed_amount_for(budget_line)
-        budget_line.display_available_balance = display_available_balance_for(budget_line)
         budget_line.financed_amounts_by_financier = financed_amounts_by_financier_for(budget_line)
         budget_line.financed_amount = sum(
             budget_line.financed_amounts_by_financier.values(),
@@ -1707,19 +1739,10 @@ def get_budget_lines_context(project):
             funding_states.add(row["item"].funding_state)
 
     approved_budget = project.approved_budget or Decimal("0.00")
-    approved_in_budget_lines = decimal_sum(project.budget_lines.filter(parent__isnull=True), "approved_budget")
-    leaf_line_ids = [
-        budget_line.id
-        for budget_line in list(budget_lines) + sub_lines
-        if not children_by_parent.get(budget_line.id)
-    ]
-    assigned_to_leaf_lines = decimal_sum(project.budget_lines.filter(id__in=leaf_line_ids), "approved_budget")
-    executed_amount = sum(allocation_totals.values(), Decimal("0.00"))
-    available_amount = sum((budget_line.display_available_balance for budget_line in budget_lines), Decimal("0.00"))
+    approved_in_budget_lines = sum((line.approved_budget for line in budget_lines), ZERO)
+    assigned_to_leaf_lines = sum((line.approved_budget for line in report.leaves), ZERO)
     pending_assignment = max(approved_budget - approved_in_budget_lines, Decimal("0.00"))
     assigned_percentage = percentage_of(assigned_to_leaf_lines, approved_budget)
-    executed_percentage = percentage_of(executed_amount, approved_budget)
-    available_percentage = percentage_of(available_amount, approved_budget)
     pending_percentage = percentage_of(pending_assignment, approved_budget)
 
     return {
@@ -1729,14 +1752,11 @@ def get_budget_lines_context(project):
             'approved_budget': approved_budget,
             'approved_in_budget_lines': approved_in_budget_lines,
             'assigned_to_leaf_lines': assigned_to_leaf_lines,
-            'executed_amount': executed_amount,
-            'available_amount': available_amount,
+            'report': report,
             'pending_assignment': pending_assignment,
             'assigned_percentage': assigned_percentage,
             'assigned_percentage_display': format_percentage(assigned_percentage),
             'assigned_percentage_css': css_percentage(assigned_percentage),
-            'executed_percentage_display': format_percentage(executed_percentage),
-            'available_percentage_display': format_percentage(available_percentage),
             'pending_percentage_display': format_percentage(pending_percentage),
             'show_funding_legend': {"complete", "partial", "none"}.issubset(funding_states),
             'budget_line_count': len(budget_lines),
@@ -2036,24 +2056,19 @@ def get_next_sub_budget_line_code(parent):
 
 def move_parent_financing_and_allocations_to_child(parent, child):
     contributions = list(parent.financier_contributions.all())
-    allocations = list(parent.invoice_allocations.all()) + list(parent.payment_allocations.all())
-    if not contributions and not allocations:
+    if not contributions and not parent.invoice_allocations.exists() and not parent.payment_allocations.exists():
         return
-    total_amount = sum((contribution.amount for contribution in contributions), Decimal("0.00"))
-    total_allocated = sum((allocation.allocated_amount for allocation in allocations), Decimal("0.00"))
-    inherited_budget = max(total_amount, total_allocated)
-    if inherited_budget > 0 and not child.effective_budget:
-        child.approved_budget = inherited_budget
-        child.save(update_fields=["approved_budget"])
-    budget_limit = child.effective_budget
+    # A first child takes over the existing envelope, including its deviation.
+    child.approved_budget = parent.approved_budget
+    child.save(update_fields=["approved_budget"])
     for contribution in contributions:
         contribution.budget_line = child
-        if budget_limit:
-            contribution.percentage = (contribution.amount * Decimal("100")) / budget_limit
+        if child.approved_budget:
+            contribution.percentage = contribution.amount * 100 / child.approved_budget
         contribution.save(update_fields=["budget_line", "percentage"])
-    for allocation in allocations:
-        allocation.budget_line = child
-        allocation.save(update_fields=["budget_line"])
+    # Only the destination changes. Preserve IDs, dates, amounts and historical records.
+    parent.invoice_allocations.update(budget_line=child)
+    parent.payment_allocations.update(budget_line=child)
 
 
 def get_or_create_root_budget_line_draft(project):
@@ -2124,12 +2139,15 @@ def project_sub_budget_line_form(request):
             if parent.level >= BudgetLine.MAX_DEPTH:
                 return render(request, 'error_exception.html', {'exc':'El límite máximo de anidamiento de subpartidas es 4.'})
             with transaction.atomic():
+                parent = BudgetLine.objects.select_for_update().get(pk=parent.pk)
+                first_child = not parent.child_lines.exists()
                 obj = BudgetLine.objects.create(
                     project=parent.project,
                     parent=parent,
                     code=get_next_sub_budget_line_code(parent),
                 )
-                move_parent_financing_and_allocations_to_child(parent, obj)
+                if first_child:
+                    move_parent_financing_and_allocations_to_child(parent, obj)
         return render(request, "project/budget-lines/sub-budget-line-form.html", {'obj': obj})
     except Exception as e:
         return render(request, 'error_exception.html', {'exc':show_exc(e)})
