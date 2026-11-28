@@ -141,3 +141,4 @@ logs.txt
 **.bak2
 Dockerfile
 *.gz
+*.pem
