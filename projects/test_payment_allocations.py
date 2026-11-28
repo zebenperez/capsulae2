@@ -26,8 +26,10 @@ class PaymentAllocationTests(TestCase):
         invoice = Invoice.objects.create(number="FILTER-UNIQUE", provider_tax_id="B-FILTER", issue_date=timezone.localdate(), taxable_base=Decimal("123"))
         Supplier.objects.create(name="Filter Supplier Unique", nif="B-FILTER")
         for query in (invoice.number, invoice.locator, invoice.invoice_code, "B-FILTER", "Filter Supplier Unique"):
-            results = get_invoice_context(self.user, {"invoice_q": query})["invoices"]
-            self.assertIn(invoice.pk, [item.pk for item in results])
+            with self.subTest(query=query):
+                results = get_invoice_context(self.user, {"invoice_q": query})["invoices"]
+                self.assertIn(invoice.pk, [item.pk for item in results])
+        self.assertFalse(get_invoice_context(self.user, {"invoice_q": "---"})["invoices"])
         self.assertNotIn(invoice.pk, [item.pk for item in get_invoice_context(self.user, {"invoice_q": invoice.number, "invoice_min": "124"})["invoices"]])
         self.assertFalse(InvoiceFilterForm({"invoice_min": "-1"}).is_valid())
         self.assertFalse(InvoiceFilterForm({"invoice_from": "2026-09-30", "invoice_to": "2026-09-01"}).is_valid())
@@ -85,7 +87,7 @@ class PaymentAllocationTests(TestCase):
         with self.assertRaises(ValidationError):
             self.allocate("1")
 
-    def test_backend_blocks_invalid_project_and_invoice_association(self):
+    def test_backend_blocks_invalid_project_and_preserves_allocations_on_invoice_association(self):
         with self.assertRaises(ValidationError):
             PaymentObligationAllocation.objects.create(payment_obligation=self.obligation, project=self.projects[1], budget_line=self.lines[0], allocated_amount=Decimal("10"))
         self.allocate("40")
@@ -95,14 +97,16 @@ class PaymentAllocationTests(TestCase):
         self.obligation.amount = Decimal("100")
         invoice = Invoice.objects.create(number="TEST-ALLOC", provider_tax_id="TEST", issue_date=timezone.localdate(), taxable_base=Decimal("100"))
         self.obligation.invoice = invoice
-        with self.assertRaises(ValidationError):
-            self.obligation.save()
+        self.obligation.save()
+        self.assertEqual(self.obligation.allocations.get().allocated_amount, 40)
+        self.assertEqual(invoice.allocations.get().allocated_amount, 40)
+        self.assertEqual(self.projects[0].executed_budget, 40)
 
-    def test_shared_budget_rejects_invoice_overallocation(self):
+    def test_shared_budget_accepts_invoice_overallocation(self):
         self.allocate("80")
         invoice = Invoice.objects.create(number="TEST-BUDGET", provider_tax_id="TEST", issue_date=timezone.localdate(), taxable_base=Decimal("100"))
-        with self.assertRaises(ValidationError):
-            InvoiceAllocation.objects.create(invoice=invoice, project=self.projects[0], budget_line=self.lines[0], allocated_amount=Decimal("30"))
+        InvoiceAllocation.objects.create(invoice=invoice, project=self.projects[0], budget_line=self.lines[0], allocated_amount=Decimal("30"))
+        self.assertEqual(self.lines[0].available_balance, -10)
 
     def test_percentage_endpoint_and_wizard(self):
         response = self.client.get("/project/projects/payments/allocation/", {"obj_id": self.obligation.pk})
@@ -115,13 +119,11 @@ class PaymentAllocationTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(self.obligation.allocated_amount, 40)
 
-    def test_obligation_cannot_consume_budget_used_by_invoice(self):
+    def test_obligation_can_consume_budget_used_by_invoice(self):
         invoice = Invoice.objects.create(number="TEST-SHARED", provider_tax_id="TEST", issue_date=timezone.localdate(), taxable_base=Decimal("100"))
         InvoiceAllocation.objects.create(invoice=invoice, project=self.projects[0], budget_line=self.lines[0], allocated_amount=Decimal("80"))
-        with self.assertRaises(ValidationError):
-            self.allocate("30")
-        self.allocate("20")
-        self.assertEqual(self.lines[0].available_balance, 0)
+        self.allocate("30")
+        self.assertEqual(self.lines[0].available_balance, -10)
 
     def test_linked_and_cancelled_obligations_cannot_be_allocated(self):
         self.obligation.status = "cancelled"

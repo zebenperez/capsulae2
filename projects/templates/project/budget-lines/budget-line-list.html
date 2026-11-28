@@ -27,20 +27,37 @@
         <div class="project-budget-kpi">
             <span class="project-budget-kpi-icon" aria-hidden="true"><i class="fas fa-cash-register"></i></span>
             <span class="project-stat-label">{% trans "Ejecutado" %}</span>
-            <span class="project-stat-value">{{ budget_line_summary.executed_amount|money_es }}</span>
-            <span class="project-budget-kpi-foot">{{ budget_line_summary.executed_percentage_display }}% {% trans "del aprobado" %}</span>
+            <span class="project-stat-value">{{ budget_line_summary.report.execution.spent|money_es }}</span>
+            <span class="project-budget-kpi-foot">{{ budget_line_summary.report.execution.execution_percentage|budget_percent }} {% trans "del aprobado" %}</span>
         </div>
         <div class="project-budget-kpi project-budget-kpi-available">
             <span class="project-budget-kpi-icon" aria-hidden="true"><i class="fas fa-wallet"></i></span>
-            <span class="project-stat-label">{% trans "Disponible" %}</span>
-            <span class="project-stat-value">{{ budget_line_summary.available_amount|money_es }}</span>
-            <span class="project-budget-kpi-foot">{{ budget_line_summary.available_percentage_display }}% {% trans "del aprobado" %}</span>
+            <span class="project-stat-label">{% trans "Saldo presupuestario" %}</span>
+            <span class="project-stat-value{% if budget_line_summary.report.execution.has_deficit %} budget-negative{% endif %}">{{ budget_line_summary.report.execution.balance|money_es }}</span>
         </div>
         <div class="project-budget-kpi">
             <span class="project-budget-kpi-icon" aria-hidden="true"><i class="fas fa-edit"></i></span>
             <span class="project-stat-label">{% trans "Pendiente de asignar" %}</span>
             <span class="project-stat-value">{{ budget_line_summary.pending_assignment|money_es }}</span>
             <span class="project-budget-kpi-foot">{{ budget_line_summary.pending_percentage_display }}% {% trans "del aprobado" %}</span>
+        </div>
+        <div class="project-budget-kpi">
+            <span class="project-budget-kpi-icon" aria-hidden="true"><i class="fas fa-sitemap"></i></span>
+            <span class="project-stat-label">{% trans "Partidas finales deficitarias" %}</span>
+            <strong class="project-stat-value">{{ budget_line_summary.report.deficit_count }} {% trans "de" %} {{ budget_line_summary.report.leaves|length }}</strong>
+            <span class="project-budget-kpi-foot">{{ budget_line_summary.report.deficit_share|budget_percent }}</span>
+        </div>
+        <div class="project-budget-kpi">
+            <span class="project-budget-kpi-icon" aria-hidden="true"><i class="fas fa-layer-group"></i></span>
+            <span class="project-stat-label">{% trans "Déficit acumulado de partidas" %}</span>
+            <strong class="project-stat-value">{{ budget_line_summary.report.leaf_deficit|money_es }}</strong>
+            <span class="project-budget-kpi-foot">{% trans "Suma de los déficits individuales" %}</span>
+        </div>
+        <div class="project-budget-kpi">
+            <span class="project-budget-kpi-icon" aria-hidden="true"><i class="fas fa-wallet"></i></span>
+            <span class="project-stat-label">{% trans "Déficit global del proyecto" %}</span>
+            <strong class="project-stat-value{% if budget_line_summary.report.execution.has_deficit %} budget-negative{% endif %}">{{ budget_line_summary.report.execution.deficit|money_es }}</strong>
+            <span class="project-budget-kpi-foot">{{ budget_line_summary.report.execution.deficit_percentage|budget_percent }}</span>
         </div>
     </div>
 
@@ -68,7 +85,7 @@
                         {% trans "Financiado" %} <i class="fas fa-info-circle" aria-hidden="true"></i>
                     </div>
                     <div>{% trans "Ejecutado" %}</div>
-                    <div>{% trans "Disponible" %}</div>
+                    <div>{% trans "Saldo presupuestario" %}</div>
                     <div>{% trans "Acciones" %}</div>
                 </div>
                 {% for item in budget_lines %}
@@ -102,8 +119,7 @@
                                 <span style="--project-progress: {{ item.funding_bar_percentage_css }}%;"></span>
                             </div>
                         </div>
-                        <div class="project-table-title project-money-cell">{{ item.display_executed_amount|money_es }}</div>
-                        <div class="project-table-title project-money-cell project-available-cell">{{ item.display_available_balance|money_es }}</div>
+                        {% include "project/budget-lines/execution-cells.html" with line=item %}
                         <div class="project-actions project-budget-actions">
                             <button type="button" class="project-btn project-btn-ghost project-budget-action-main ark"
                                 data-url="{% url "project-sub-budget-line-form" %}" data-target-modal="common-modal"
@@ -177,8 +193,7 @@
                                     <span style="--project-progress: {{ row.item.funding_bar_percentage_css }}%;"></span>
                                 </div>
                             </div>
-                            <div class="project-table-title project-money-cell">{{ row.item.display_executed_amount|money_es }}</div>
-                            <div class="project-table-title project-money-cell project-available-cell">{{ row.item.display_available_balance|money_es }}</div>
+                            {% include "project/budget-lines/execution-cells.html" with line=row.item %}
                             <div class="project-actions project-budget-actions">
                                 {% if row.item.can_assign_financing %}
                                     <button type="button" class="project-btn project-btn-ghost project-budget-action-main ark"

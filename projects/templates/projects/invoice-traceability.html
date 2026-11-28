@@ -88,7 +88,12 @@
                     <div class="invoice-allocation-trace-row">
                         <span>{{ allocation.project.code|default:"" }} {{ allocation.project.name|default:"Proyecto sin nombre" }}</span>
                         <span>{{ allocation.budget_line.full_code }} · {{ allocation.budget_line.name|default:"Sin nombre" }}</span>
-                        <strong>{{ allocation.allocated_amount|money_es }}</strong>
+                        <div><strong>{{ allocation.allocated_amount|money_es }}</strong>
+                            {% if allocation.project.manager_id == request.user.pk and allocation.project.status == 'active' %}
+                                {% if perms.projects.change_invoiceallocation %}<button type="button" class="project-icon-btn ark" aria-label="{% trans 'Editar imputación' %}" data-url="{% url 'invoice-allocation-manage' %}" data-allocation_id="{{ allocation.pk }}" data-target-modal="common-modal"><i class="fas fa-edit" aria-hidden="true"></i></button>{% endif %}
+                                {% if perms.projects.delete_invoiceallocation %}<button type="button" class="project-icon-btn ark" aria-label="{% trans 'Eliminar imputación' %}" data-url="{% url 'invoice-allocation-manage' %}" data-allocation_id="{{ allocation.pk }}" data-action="delete" data-target-modal="common-modal"><i class="fas fa-trash" aria-hidden="true"></i></button>{% endif %}
+                            {% endif %}
+                        </div>
                     </div>
                 {% empty %}
                     <div class="project-empty">{% trans "No hay imputaciones registradas para esta factura." %}</div>

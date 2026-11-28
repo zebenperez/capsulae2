@@ -1,8 +1,8 @@
 {% extends 'base.html' %}
-{% load i18n static project_tags %}
+{% load i18n static project_tags l10n %}
 
 {% block central_content %}
-    <link rel="stylesheet" href="{% static 'css/projects.css' %}?v=20260916-invoice-filters">
+    <link rel="stylesheet" href="{% static 'css/projects.css' %}?v=budget-execution-v1">
     <div class="projects-ui">
         <div class="projects-shell">
             <div class="projects-area-tabs" role="tablist" aria-label="{% trans 'Áreas de proyectos' %}">
@@ -63,7 +63,7 @@
                         <span class="dashboard-kpi-icon warm"><i class="fas fa-coins"></i></span>
                         <span class="dashboard-kpi-label">{% trans 'Gasto ejecutado' %}</span>
                         <strong>{{ executed_budget_display }} €</strong>
-                        <span class="dashboard-kpi-note">{{ execution_percentage|floatformat:2 }}% {% trans 'del presupuesto' %}</span>
+                        <span class="dashboard-kpi-note">{{ execution_percentage|budget_percent }} {% trans 'del presupuesto' %}</span>
                     </div>
                     <div class="dashboard-kpi">
                         <span class="dashboard-kpi-icon accent"><i class="fas fa-chart-line"></i></span>
@@ -89,9 +89,18 @@
                                 <div class="dashboard-project-bar">
                                     <span>{{ row.project.name|default:"Proyecto sin nombre"|truncatechars:28 }}</span>
                                     <div class="dashboard-bar-track">
-                                        <div class="dashboard-bar-fill" style="width: {{ row.executed_percentage }}%;"></div>
+                                        {% if row.report.execution.budget %}<div class="dashboard-bar-fill{% if row.report.execution.has_deficit %} budget-overrun{% endif %}" style="width: {{ row.report.execution.bar_percentage|unlocalize }}%;"></div>{% endif %}
                                     </div>
-                                    <strong>{{ row.executed_percentage|floatformat:0 }}%</strong>
+                                    <strong>{{ row.report.execution.execution_percentage|budget_percent }}</strong>
+                                    <details class="dashboard-project-deviation">
+                                        <summary>{% trans "Saldo" %} {{ row.report.execution.balance|money_es }} · {% trans "Partidas deficitarias" %} {{ row.report.deficit_count }}/{{ row.report.leaves|length }} ({{ row.report.deficit_share|budget_percent }})</summary>
+                                        <dl class="budget-figures">
+                                            <div><dt>{% trans "Presupuesto vigente" %}</dt><dd>{{ row.report.execution.budget|money_es }}</dd></div>
+                                            <div><dt>{% trans "Gasto imputado" %}</dt><dd>{{ row.report.execution.spent|money_es }}</dd></div>
+                                            <div><dt>{% trans "Déficit acumulado de partidas" %}</dt><dd>{{ row.report.leaf_deficit|money_es }}</dd></div>
+                                            <div><dt>{% trans "Déficit global del proyecto" %}</dt><dd>{{ row.report.execution.deficit|money_es }} {% if row.report.execution.has_deficit %}{% include "project/budget-lines/deficit-percentage.html" with execution=row.report.execution %}{% endif %}</dd></div>
+                                        </dl>
+                                    </details>
                                 </div>
                             {% empty %}
                                 <div class="project-empty">{% trans 'Todavía no hay proyectos para calcular ejecución.' %}</div>
@@ -104,9 +113,9 @@
                             <h2>{% trans 'Ejecución presupuestaria global' %}</h2>
                         </div>
                         <div class="dashboard-donut-layout">
-                            <div class="dashboard-donut" style="--angle: {{ execution_angle }}deg;">
+                            <div class="dashboard-donut{% if execution.has_deficit %} budget-overrun{% endif %}" style="--angle: {{ execution_angle }}deg;">
                                 <div>
-                                    <strong>{{ execution_percentage|floatformat:2 }}%</strong>
+                                    <strong>{{ execution_percentage|budget_percent }}</strong>
                                     <span>{% trans 'Ejecutado' %}</span>
                                 </div>
                             </div>
@@ -116,8 +125,8 @@
                                     <strong>{{ executed_budget_display }}&nbsp;€</strong>
                                 </div>
                                 <div>
-                                    <span class="dashboard-legend-label"><span class="legend-dot muted"></span>{% trans 'Pendiente' %}</span>
-                                    <strong>{{ pending_budget_display }}&nbsp;€</strong>
+                                    <span class="dashboard-legend-label"><span class="legend-dot muted"></span>{% trans 'Saldo global' %}</span>
+                                    <strong{% if execution.has_deficit %} class="budget-negative"{% endif %}>{{ pending_budget_display }}&nbsp;€</strong>
                                 </div>
                                 <div class="dashboard-total">
                                     <span class="dashboard-legend-label">{% trans 'Total' %}</span>
@@ -346,6 +355,11 @@
 
             function activateProjectsSection(tab, updateUrl) {
                 var sectionName = tab.data("dashboard-tab");
+                if (updateUrl && sectionName === "dashboard" && !tab.hasClass("active")) {
+                    updateProjectsSectionUrl(sectionName);
+                    window.location.reload();
+                    return;
+                }
                 if (!sectionName)
                     return;
                 $(".projects-area-tab").removeClass("active").attr("aria-selected", "false");

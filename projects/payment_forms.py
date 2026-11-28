@@ -1,7 +1,7 @@
 from django import forms
 from django.core.validators import FileExtensionValidator
 
-from .models import CashOutflow, PaymentObligation, PaymentObligationAllocation
+from .models import InvoiceAllocation, CashOutflow, PaymentObligation, PaymentObligationAllocation
 
 
 class PaymentObligationForm(forms.ModelForm):
@@ -55,6 +55,8 @@ class CashOutflowForm(forms.ModelForm):
             "payment_date": forms.DateInput(attrs={"type": "date"}),
             "notes": forms.Textarea(attrs={"rows": 3}),
         }
+
+
 class PaymentAllocationEditForm(forms.ModelForm):
     class Meta:
         model = PaymentObligationAllocation
@@ -67,3 +69,8 @@ class PaymentAllocationEditForm(forms.ModelForm):
         self.fields["budget_line"].queryset = self.instance.project.budget_lines.filter(child_lines__isnull=True)
         for field in self.fields.values():
             field.widget.attrs["class"] = "form-control"
+
+
+class InvoiceAllocationEditForm(PaymentAllocationEditForm):
+    class Meta(PaymentAllocationEditForm.Meta):
+        model = InvoiceAllocation

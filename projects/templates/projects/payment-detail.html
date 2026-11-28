@@ -44,19 +44,19 @@
     </div>
 
     <div class="obligation-detail-secondary{% if obj.invoice_id %} obligation-detail-secondary--documents{% endif %}">
-    {% if not obj.invoice_id %}
+    {% if not obj.invoice_id or obj.allocations.exists %}
     <section class="payment-detail-section">
         <div class="payment-detail-section-header">
-            <h3>{% trans "Imputaciones a proyectos" %}</h3>
-            {% if obj.unallocated_amount > 0 and obj.status != 'cancelled' %}
+            <h3>{% if obj.invoice_id %}{% trans "Imputaciones originales de la obligación" %}{% else %}{% trans "Imputaciones a proyectos" %}{% endif %}</h3>
+            {% if not obj.invoice_id and obj.unallocated_amount > 0 and obj.status != 'cancelled' %}
             <button type="button" class="project-btn project-btn-ghost ark" data-url="{% url 'payment-allocation-wizard' %}" data-target-modal="common-modal" data-obj_id="{{ obj.id }}"><i class="fas fa-plus" aria-hidden="true"></i> {% trans "Añadir imputación" %}</button>
             {% endif %}
         </div>
-        <dl class="obligation-allocation-summary"><div><dt>{% trans "Imputado" %}</dt><dd>{{ obj.allocated_amount|money_es }}</dd></div><div><dt>{% trans "Pendiente de imputar" %}</dt><dd>{{ obj.unallocated_amount|money_es }}</dd></div></dl>
+        {% if obj.invoice_id %}<p>{% trans "El gasto vigente se contabiliza desde la factura asociada." %}</p>{% else %}<dl class="obligation-allocation-summary"><div><dt>{% trans "Imputado" %}</dt><dd>{{ obj.allocated_amount|money_es }}</dd></div><div><dt>{% trans "Pendiente de imputar" %}</dt><dd>{{ obj.unallocated_amount|money_es }}</dd></div></dl>{% endif %}
         <div class="obligation-allocation-list">
         {% for allocation in obj.allocations.all %}
         <article class="obligation-allocation"><h4><i class="fas fa-folder" aria-hidden="true"></i> {{ allocation.project.name }}</h4><dl><div><dt>{% trans "Partida" %}</dt><dd>{{ allocation.budget_line.full_code|default:_("Sin partida") }}</dd></div><div><dt>{% trans "Porcentaje" %}</dt><dd>{{ allocation.allocated_percentage|floatformat:2 }} %</dd></div><div><dt>{% trans "Importe" %}</dt><dd class="payment-money">{{ allocation.allocated_amount|money_es }}</dd></div></dl>
-        {% if allocation.project.status == 'active' %}
+        {% if not obj.invoice_id and allocation.project.status == 'active' %}
         <div class="obligation-allocation-actions">
             <button type="button" class="project-icon-btn ark" title="{% trans 'Editar imputación' %}" aria-label="{% trans 'Editar imputación' %}" data-url="{% url 'payment-allocation-manage' %}" data-allocation_id="{{ allocation.pk }}" data-action="edit" data-target-modal="common-modal"><i class="fas fa-edit" aria-hidden="true"></i></button>
             <button type="button" class="project-icon-btn ark" title="{% trans 'Eliminar imputación' %}" aria-label="{% trans 'Eliminar imputación' %}" data-url="{% url 'payment-allocation-manage' %}" data-allocation_id="{{ allocation.pk }}" data-action="delete" data-target-modal="common-modal"><i class="fas fa-trash" aria-hidden="true"></i></button>

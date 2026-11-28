@@ -3,6 +3,7 @@ from decimal import Decimal
 from io import BytesIO
 from unittest.mock import patch
 
+from bs4 import BeautifulSoup
 from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -306,13 +307,16 @@ class ProjectModelTests(TestCase):
             budget_line=self.sub_budget_line,
             allocated_amount=Decimal("70.00"),
         )
-        InvoiceAllocation.objects.create(
+        legacy = InvoiceAllocation.objects.create(
             invoice=over_invoice,
             project=self.project,
             activity=self.activity,
             budget_line=self.sub_budget_line,
-            allocated_amount=Decimal("55.00"),
+            allocated_amount=Decimal("30.00"),
         )
+
+        # Simulate a historical inconsistency without weakening document validation.
+        InvoiceAllocation.objects.filter(pk=legacy.pk).update(allocated_amount=Decimal("55.00"))
 
         summary = over_invoice.imputation_summary
 
@@ -562,7 +566,7 @@ class ProjectViewTests(TestCase):
         self.assertContains(response, "Aprobado")
         self.assertContains(response, "Asignado")
         self.assertContains(response, "Ejecutado")
-        self.assertContains(response, "Disponible")
+        self.assertContains(response, "Saldo presupuestario")
         self.assertContains(response, "Pendiente de asignar")
         self.assertNotContains(response, "Asignado a subpartidas")
         self.assertContains(response, "Financiado")
@@ -576,7 +580,8 @@ class ProjectViewTests(TestCase):
         self.assertContains(response, "30.000,00 €")
         self.assertContains(response, "3.000,00 €")
         self.assertContains(response, "5.000,00 €")
-        self.assertContains(response, "2.250,00 €", count=2)
+        self.assertContains(response, "2.250,00 €", count=1)
+        self.assertContains(response, "29.250,00 €")
         self.assertContains(response, "2.500,00 €", count=2)
         self.assertContains(response, 'aria-label="Editar partida P001 - Contratación de personal"')
         self.assertContains(response, 'aria-label="Gestionar financiación de P001.S001 - Técnico de campo"')
@@ -704,8 +709,11 @@ class ProjectViewTests(TestCase):
         self.assertContains(response, "aria-label=\"Cerrar\"")
         self.assertContains(response, "RESUMEN FINANCIERO")
         self.assertContains(response, "15.000,00 €")
-        self.assertContains(response, "8.500,00 €", count=2)
-        self.assertContains(response, "6.500,00 €", count=2)
+        page = BeautifulSoup(response.content, "html.parser")
+        self.assertEqual(page.select_one(".project-contribution-kpi-contributed strong").get_text(strip=True), "8.500,00 €")
+        self.assertEqual(page.select_one(".project-contribution-total-row .project-money-cell").get_text(strip=True), "8.500,00 €")
+        self.assertEqual(page.select_one(".project-contribution-kpi-pending strong").get_text(strip=True), "6.500,00 €")
+        self.assertEqual(page.select_one(".project-contribution-amount-field .project-field-help strong").get_text(strip=True), "6.500,00 €")
         self.assertContains(response, "56,7 % financiado")
         self.assertContains(response, "role=\"progressbar\"")
         self.assertContains(response, "APORTACIONES REGISTRADAS")
@@ -766,8 +774,8 @@ class ProjectViewTests(TestCase):
         allocation.refresh_from_db()
         self.assertEqual(contribution.budget_line, child)
         self.assertEqual(allocation.budget_line, child)
-        self.assertEqual(child.approved_budget, Decimal("4000.00"))
-        self.assertEqual(contribution.percentage, Decimal("100.00"))
+        self.assertEqual(child.approved_budget, budget_line.approved_budget)
+        self.assertEqual(contribution.percentage, Decimal("40.00"))
 
     def test_new_budget_line_form_reuses_empty_draft(self):
         first_response = self.client.get(reverse("project-budget-line-form"), {"project_id": self.project.id})
@@ -829,7 +837,8 @@ class ProjectInvoiceDashboardTests(TestCase):
         )
         self.client.force_login(self.user)
 
-    def test_invoice_list_shows_only_last_year_invoices(self):
+    @patch("projects.forms.timezone.localdate", return_value=date(2026, 8, 28))
+    def test_invoice_list_includes_the_first_day_of_the_default_period(self, _localdate):
         Invoice.objects.create(
             locator="REC01",
             provider_tax_id="B22222222",
@@ -844,7 +853,7 @@ class ProjectInvoiceDashboardTests(TestCase):
             locator="OLD01",
             provider_tax_id="B33333333",
             number="F-OLD",
-            issue_date=date(2024, 1, 1),
+            issue_date=date(2026, 1, 31),
             concept="Factura antigua",
             taxable_base=Decimal("100.00"),
             taxes=Decimal("21.00"),
@@ -864,7 +873,7 @@ class ProjectInvoiceDashboardTests(TestCase):
             locator="PCT01",
             provider_tax_id="B22222222",
             number="F-PARTIAL",
-            issue_date=date(2026, 2, 2),
+            issue_date=timezone.localdate(),
             concept="Factura parcialmente imputada",
             taxable_base=Decimal("200.00"),
             taxes=Decimal("42.00"),
@@ -935,7 +944,8 @@ class ProjectInvoiceDashboardTests(TestCase):
         self.assertIn(supplier, list(context["suppliers"]))
         self.assertContains(response, "Proveedor Dashboard")
 
-    def test_invoice_list_uses_task_oriented_invoice_layout(self):
+    @patch("projects.forms.timezone.localdate", return_value=date(2026, 6, 15))
+    def test_invoice_list_uses_task_oriented_invoice_layout(self, _localdate):
         Invoice.objects.create(
             locator="UX001",
             provider_tax_id="B44444444",
@@ -971,7 +981,7 @@ class ProjectInvoiceDashboardTests(TestCase):
             locator="DOC01",
             provider_tax_id="B44444444",
             number="F-DOC",
-            issue_date=date(2026, 6, 1),
+            issue_date=timezone.localdate(),
             concept="Factura sin documento fisico",
             taxable_base=Decimal("200.00"),
             taxes=Decimal("42.00"),
@@ -990,7 +1000,7 @@ class ProjectInvoiceDashboardTests(TestCase):
             locator="DOC02",
             provider_tax_id="B44444444",
             number="F-DOC-LOADED",
-            issue_date=date(2026, 6, 1),
+            issue_date=timezone.localdate(),
             concept="Factura con documento fisico",
             taxable_base=Decimal("200.00"),
             taxes=Decimal("42.00"),
@@ -1032,7 +1042,7 @@ class ProjectInvoiceDashboardTests(TestCase):
             locator="DEL01",
             provider_tax_id="B44444444",
             number="F-DELETE",
-            issue_date=date(2026, 6, 1),
+            issue_date=timezone.localdate(),
             concept="Factura eliminable",
             taxable_base=Decimal("200.00"),
             taxes=Decimal("42.00"),
@@ -1042,7 +1052,7 @@ class ProjectInvoiceDashboardTests(TestCase):
             locator="DEL02",
             provider_tax_id="B44444444",
             number="F-NO-DELETE",
-            issue_date=date(2026, 6, 2),
+            issue_date=timezone.localdate(),
             concept="Factura no eliminable",
             taxable_base=Decimal("200.00"),
             taxes=Decimal("42.00"),
@@ -1059,9 +1069,10 @@ class ProjectInvoiceDashboardTests(TestCase):
         response = self.client.get(reverse("invoice-list"))
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, reverse("invoice-remove"))
-        self.assertContains(response, 'data-obj_id="{}"'.format(removable_invoice.id))
-        self.assertNotContains(response, 'data-obj_id="{}"'.format(allocated_invoice.id))
+        page = BeautifulSoup(response.content, "html.parser")
+        remove_ids = [link["data-obj_id"] for link in page.select('[data-url="{}"]'.format(reverse("invoice-remove")))]
+        self.assertEqual(remove_ids, [str(removable_invoice.pk)])
+        self.assertContains(response, allocated_invoice.number)
 
     def test_invoice_remove_deletes_invoice_and_physical_document(self):
         invoice = Invoice.objects.create(
@@ -1280,7 +1291,7 @@ class ProjectInvoiceDashboardTests(TestCase):
         Invoice.objects.create(
             provider_tax_id="B44444444",
             number="F-TRACE-LIST",
-            issue_date=date(2026, 6, 1),
+            issue_date=timezone.localdate(),
             concept="Factura con accion de trazabilidad",
             taxable_base=Decimal("200.00"),
             taxes=Decimal("42.00"),
@@ -1314,7 +1325,7 @@ class ProjectInvoiceDashboardTests(TestCase):
         response = self.client.get(reverse("invoice-traceability"), {"invoice_id": invoice.id})
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Trazabilidad de factura")
+        self.assertContains(response, "<h2>TRAZABILIDAD DE FACTURA</h2>", html=True)
         self.assertContains(response, "F-TRACE")
         self.assertContains(response, "Borrador")
         self.assertContains(response, "Pendiente")
@@ -1520,7 +1531,7 @@ class ProjectInvoiceDashboardTests(TestCase):
         self.assertContains(response, 'value="{}"'.format(child.id))
         self.assertNotContains(response, 'value="{}"'.format(parent.id))
 
-    def test_invoice_allocation_wizard_rejects_amount_over_budget_line_available(self):
+    def test_invoice_allocation_wizard_saves_full_amount_over_budget_line_available(self):
         previous_invoice = Invoice.objects.create(
             provider_tax_id="B99999999",
             number="F-PREV",
@@ -1552,12 +1563,13 @@ class ProjectInvoiceDashboardTests(TestCase):
             "project": self.project.id,
             "budget_line": self.budget_line.id,
             "allocation_mode": "amount",
-            "allocated_amount": "150.00",
+            "allocated_amount": "250.00",
             "activity": "",
         })
 
-        self.assertEqual(response.status_code, 400)
-        self.assertEqual(InvoiceAllocation.objects.filter(invoice=invoice).count(), 0)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(invoice.allocations.get().allocated_amount, Decimal("250.00"))
+        self.assertEqual(self.budget_line.available_balance, Decimal("-150.00"))
 
     def test_invoice_allocation_wizard_rejects_amount_over_pending_invoice_total(self):
         invoice = Invoice.objects.create(
@@ -1749,6 +1761,8 @@ class ProjectInvoiceDashboardTests(TestCase):
             file_size=32,
             expires_at=timezone.now() + timedelta(hours=1),
         )
+        pending_import.refresh_from_db()
+        self.assertEqual(pending_import.get_extracted_data(), {})
         values = [
             None,
             True,
@@ -1798,9 +1812,10 @@ class ProjectInvoiceDashboardTests(TestCase):
         response = self.client.get(reverse("invoice-import"))
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'id="invoice-camera-open" hidden')
+        page = BeautifulSoup(response.content, "html.parser")
+        self.assertIsNotNone(page.select_one("button#invoice-camera-open[hidden]"))
         self.assertContains(response, "Tomar foto")
-        self.assertContains(response, 'id="invoice-camera-video" autoplay playsinline muted')
+        self.assertIsNotNone(page.select_one("video#invoice-camera-video[autoplay][playsinline][muted]"))
         self.assertContains(response, "Usar esta foto")
         self.assertContains(response, "Repetir foto")
         self.assertContains(response, "Eliminar")
@@ -1975,9 +1990,10 @@ class ProjectInvoiceDashboardTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(Invoice.objects.count(), 0)
-        self.assertContains(response, 'name="iva_amount"', html=False)
-        self.assertNotContains(response, 'name="iva_amount" value="0.00"', html=False)
-        self.assertContains(response, "Los importes detectados no cuadran")
+        page = BeautifulSoup(response.content, "html.parser")
+        for name in ("payment_date", "igic_amount", "iva_amount", "irpf_amount"):
+            self.assertEqual(page.select_one('[name="{}"]'.format(name)).get("value", ""), "")
+        self.assertContains(response, "No se han podido extraer todos los importes obligatorios: iva, igic, irpf.")
 
     @patch("projects.views.extract_invoice_data")
     def test_invoice_review_can_be_corrected_and_saves_original_document(self, extract_invoice_data):
@@ -2089,7 +2105,7 @@ class ProjectInvoiceDashboardTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(Invoice.objects.filter(number="F-IMP").count(), 0)
         self.assertContains(response, "Nueva factura")
-        self.assertContains(response, "Los importes detectados no cuadran")
+        self.assertContains(response, "No se han podido extraer todos los importes obligatorios: base, total.")
 
     @patch("projects.views.extract_invoice_data")
     def test_invoice_import_handles_openai_error(self, extract_invoice_data):

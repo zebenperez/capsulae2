@@ -11,8 +11,12 @@ from django.core.validators import MaxValueValidator, MinValueValidator
 from django.core.validators import RegexValidator
 from django.db import models, transaction
 from django.db.models import Q, Sum
+from django.db.models.deletion import ProtectedError
+from django.db.models.signals import pre_delete
+from django.dispatch import receiver
 from django.utils import timezone
 
+from projects.services.budget import BudgetExecution, grouped_spending, project_budgets
 from projects.services.supplier_matching import normalize_tax_id
 
 
@@ -122,13 +126,15 @@ class Project(models.Model):
 
     @property
     def executed_budget(self):
-        return money_sum(self.invoice_allocations.all(), "allocated_amount") + money_sum(self.payment_allocations.all(), "allocated_amount")
+        return grouped_spending([self.pk], "project_id")[self.pk]
+
+    @property
+    def budget_execution(self):
+        return BudgetExecution(self.approved_budget, self.executed_budget)
 
     @property
     def execution_percentage(self):
-        if not self.approved_budget:
-            return Decimal("0.00")
-        return (self.executed_budget * Decimal("100")) / self.approved_budget
+        return self.budget_execution.execution_percentage
 
     @property
     def completed_activities_count(self):
@@ -414,7 +420,7 @@ class BudgetLine(models.Model):
 
     @property
     def direct_executed_amount(self):
-        return money_sum(self.invoice_allocations.all(), "allocated_amount") + money_sum(self.payment_allocations.all(), "allocated_amount")
+        return grouped_spending([self.project_id], "budget_line_id", budget_line_id=self.pk)[self.pk]
 
     def descendants(self):
         items = []
@@ -425,12 +431,11 @@ class BudgetLine(models.Model):
 
     @property
     def executed_amount(self):
-        descendant_total = money_sum(
-            InvoiceAllocation.objects.filter(budget_line__in=self.descendants()),
-            "allocated_amount",
-        )
-        payment_total = money_sum(PaymentObligationAllocation.objects.filter(budget_line__in=self.descendants()), "allocated_amount")
-        return self.direct_executed_amount + descendant_total + payment_total
+        return self.budget_execution.spent
+
+    @property
+    def budget_execution(self):
+        return project_budgets([self.project])[self.project_id].by_id[self.pk].execution
 
     @property
     def child_assigned_budget(self):
@@ -438,7 +443,7 @@ class BudgetLine(models.Model):
 
     @property
     def available_balance(self):
-        return self.effective_budget - self.direct_executed_amount - self.child_assigned_budget
+        return self.budget_execution.balance
 
     @property
     def assigned_budget_display(self):
@@ -856,11 +861,17 @@ class Invoice(models.Model):
         if self.taxable_base is not None and self.taxes is not None:
             self.taxes = self.calculated_taxes
             self.total_amount = self.taxable_base + self.taxes
-        super().save(*args, **kwargs)
-        invoice_code = self.build_invoice_code()
-        if invoice_code and self.invoice_code != invoice_code:
-            type(self).objects.filter(pk=self.pk).update(invoice_code=invoice_code)
-            self.invoice_code = invoice_code
+        with transaction.atomic():
+            if self.pk and (kwargs.get("update_fields") is None or "total_amount" in kwargs["update_fields"]):
+                previous = type(self).objects.select_for_update().filter(pk=self.pk).first()
+                if previous and self.total_amount < previous.total_amount:
+                    if self.total_amount < money_sum(self.allocations.all(), "allocated_amount"):
+                        raise ValidationError({"total_amount": "El total de la factura no puede ser inferior a sus imputaciones."})
+            super().save(*args, **kwargs)
+            invoice_code = self.build_invoice_code()
+            if invoice_code and self.invoice_code != invoice_code:
+                type(self).objects.filter(pk=self.pk).update(invoice_code=invoice_code)
+                self.invoice_code = invoice_code
 
     def __str__(self):
         return "%s - %s" % (self.number, self.provider_tax_id)
@@ -897,7 +908,7 @@ class PendingInvoiceImport(models.Model):
     original_name = models.CharField(max_length=255)
     detected_mime = models.CharField(max_length=64)
     file_size = models.PositiveBigIntegerField(default=0)
-    extracted_data = models.TextField(default="", blank=True)
+    extracted_data = models.TextField(default="{}", blank=True)
     status = models.CharField(
         max_length=32,
         choices=PendingInvoiceImportStatus.choices,
@@ -1018,11 +1029,8 @@ class InvoiceAllocation(models.Model):
             current_total = money_sum(self.invoice.allocations.exclude(pk=self.pk), "allocated_amount")
             if current_total + self.allocated_amount > self.invoice.total_amount:
                 errors["allocated_amount"] = "La suma de imputaciones no puede superar el importe total de la factura."
-        if self.budget_line_id and self.allocated_amount:
-            current_budget_total = money_sum(self.budget_line.invoice_allocations.exclude(pk=self.pk), "allocated_amount")
-            current_budget_total += money_sum(self.budget_line.payment_allocations.all(), "allocated_amount")
-            if current_budget_total + self.allocated_amount + self.budget_line.child_assigned_budget > self.budget_line.effective_budget:
-                errors["allocated_amount"] = "No puede imputarse más dinero del disponible en la partida o subpartida."
+        if self.allocated_amount is None or self.allocated_amount <= 0:
+            errors["allocated_amount"] = "El importe debe ser mayor que cero."
         if errors:
             raise ValidationError(errors)
 
@@ -1122,6 +1130,8 @@ class PaymentObligation(models.Model):
 
     @property
     def amount_paid(self):
+        if hasattr(self, "report_paid"):
+            return self.report_paid or Decimal("0.00")
         return money_sum(self.cash_outflows.all(), "amount")
 
     @property
@@ -1182,11 +1192,9 @@ class PaymentObligation(models.Model):
             allocated = self.allocated_amount
             if allocated > self.amount:
                 errors["amount"] = "El importe no puede ser inferior al importe ya imputado."
-            if allocated and self.invoice_id:
-                errors["invoice"] = "Una obligación con imputaciones propias no puede asociarse a una factura."
             if allocated and self.status == PaymentObligationStatus.CANCELLED:
                 errors["status"] = "No se puede cancelar una obligación con imputaciones."
-            amount_paid = self.amount_paid
+            amount_paid = money_sum(self.cash_outflows.all(), "amount")
             if self.amount < amount_paid:
                 errors["amount"] = "El importe de la obligación no puede ser inferior al importe ya pagado."
             if self.status == PaymentObligationStatus.CANCELLED and amount_paid > 0:
@@ -1197,9 +1205,35 @@ class PaymentObligation(models.Model):
     def save(self, *args, **kwargs):
         with transaction.atomic():
             if self.pk:
-                type(self).objects.select_for_update().get(pk=self.pk)
+                previous = type(self).objects.select_for_update().get(pk=self.pk)
+                fields = kwargs.get("update_fields")
+                changes_invoice = fields is None or bool({"invoice", "invoice_id"}.intersection(fields))
+                if changes_invoice and previous.invoice_id != self.invoice_id and self.allocations.exists():
+                    if previous.invoice_id:
+                        raise ValidationError({"invoice": "Esta factura conserva imputaciones procedentes de la obligación."})
+                    self._associate_allocated_invoice()
             self.full_clean()
             super().save(*args, **kwargs)
+
+    def _associate_allocated_invoice(self):
+        # The original rows remain available as the obligation's allocation history.
+        invoice = Invoice.objects.select_for_update().get(pk=self.invoice_id)
+        allocations = self.allocations.order_by("budget_line_id", "pk")
+        if invoice.allocations.exists():
+            def distribution(rows):
+                totals = rows.order_by().values_list("project_id", "budget_line_id", "activity_id").annotate(Sum("allocated_amount"))
+                return {(project, line, activity): amount for project, line, activity, amount in totals}
+
+            if (invoice.payment_obligations.filter(allocations__isnull=False).exists()
+                    or distribution(invoice.allocations) != distribution(allocations)):
+                raise ValidationError({"invoice": "La factura ya tiene otra distribución. Revisa las imputaciones antes de asociarla."})
+            return
+        if self.allocated_amount > invoice.total_amount:
+            raise ValidationError({"invoice": "Las imputaciones de la obligación superan el importe de la factura."})
+        for item in allocations:
+            InvoiceAllocation.objects.create(invoice=invoice, project_id=item.project_id, activity_id=item.activity_id,
+                                             budget_line_id=item.budget_line_id, allocated_amount=item.allocated_amount,
+                                             allocation_date=item.allocation_date, notes=item.notes)
 
     def __str__(self):
         return "{} - {}".format(self.creditor, self.concept)
@@ -1300,9 +1334,6 @@ class PaymentObligationAllocation(models.Model):
             line = self.budget_line
             if line.project_id != self.project_id or line.child_lines.exists():
                 errors["budget_line"] = "Selecciona una partida sin subpartidas del proyecto."
-            used = money_sum(line.invoice_allocations.all(), "allocated_amount") + money_sum(line.payment_allocations.exclude(pk=self.pk), "allocated_amount")
-            if self.allocated_amount is not None and used + self.allocated_amount + line.child_assigned_budget > line.effective_budget:
-                errors["allocated_amount"] = "El importe supera el presupuesto disponible de la partida."
         if errors:
             raise ValidationError(errors)
 
@@ -1315,6 +1346,13 @@ class PaymentObligationAllocation(models.Model):
 
     class Meta:
         constraints = [models.CheckConstraint(check=Q(allocated_amount__gt=0), name="payment_allocation_amount_gt_0")]
+
+
+@receiver(pre_delete, sender=Invoice)
+def protect_converted_allocations(sender, instance, using, **kwargs):
+    history = PaymentObligationAllocation.objects.using(using).filter(payment_obligation__invoice=instance)
+    if history.exists():
+        raise ProtectedError("La obligación conserva la trazabilidad de las imputaciones de esta factura.", history)
 
 
 class PaymentObligationDocument(models.Model):

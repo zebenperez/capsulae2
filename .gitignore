@@ -133,7 +133,9 @@ collect_static
 media
 **/migrations/*
 !pharma/migrations/0018_external_api_catalog_credentials.py
-projects/migrations/*
+# Include the dependency chain for the pending-import schema correction.
+!projects/migrations/00[01][0-9]_*.py
+!projects/migrations/0020_pending_import_extracted_data_text.py
 *.deprecated
 logs.txt
 *.sh

@@ -1,4 +1,7 @@
 from django.contrib import admin
+from django.contrib.admin.views.main import ChangeList
+
+from .services.budget import grouped_spending, project_budgets
 
 from .models import (
     Activity,
@@ -47,14 +50,31 @@ class ProjectFinancierInline(admin.TabularInline):
     fields = ("financier", "committed_amount", "granted_amount", "disbursed_amount", "agreement_date")
 
 
+class ProjectExecutionList(ChangeList):
+    def get_results(self, request):
+        super().get_results(request)
+        projects = list(self.result_list)
+        totals = grouped_spending([project.pk for project in projects], "project_id")
+        for project in projects:
+            project.list_spent = totals[project.pk]
+
+
 @admin.register(Project)
 class ProjectAdmin(admin.ModelAdmin):
-    list_display = ("code", "name", "status", "country", "approved_budget", "executed_budget", "manager")
+    list_display = ("code", "name", "status", "country", "approved_budget", "list_spent", "manager")
     list_filter = ("status", "country", "start_date", "finish_date")
     search_fields = ("code", "name", "country", "region", "locality")
     autocomplete_fields = ("manager", "technical_manager", "financial_manager")
     readonly_fields = ("executed_budget", "execution_percentage", "completed_activities_count")
     inlines = (ObjectiveInline, BudgetLineInline, ProjectFinancierInline)
+
+    def get_changelist(self, request, **kwargs):
+        return ProjectExecutionList
+
+    @admin.display(description="Gasto ejecutado")
+    def list_spent(self, project):
+        return project.list_spent
+
 
 
 class IndicatorInline(admin.TabularInline):
@@ -111,13 +131,37 @@ class ResultAdmin(admin.ModelAdmin):
     autocomplete_fields = ("objective",)
 
 
+class BudgetLineExecutionList(ChangeList):
+    def get_results(self, request):
+        super().get_results(request)
+        rows = list(self.result_list)
+        reports = project_budgets({line.project for line in rows})
+        for line in rows:
+            calculated = reports[line.project_id].by_id[line.pk]
+            line.parent = calculated.parent
+            line.list_execution = calculated.execution
+
+
 @admin.register(BudgetLine)
 class BudgetLineAdmin(admin.ModelAdmin):
-    list_display = ("full_code", "name", "project", "parent", "approved_budget", "executed_amount", "available_balance")
+    list_display = ("full_code", "name", "project", "parent", "approved_budget", "list_spent", "list_balance")
     list_filter = ("project",)
     search_fields = ("code", "name", "description", "project__name", "project__code", "parent__name")
     autocomplete_fields = ("project", "parent")
     readonly_fields = ("executed_amount", "available_balance")
+    list_select_related = ("project",)
+
+    def get_changelist(self, request, **kwargs):
+        return BudgetLineExecutionList
+
+    @admin.display(description="Gasto ejecutado")
+    def list_spent(self, line):
+        return line.list_execution.spent
+
+    @admin.display(description="Saldo presupuestario")
+    def list_balance(self, line):
+        return line.list_execution.balance
+
 
 
 @admin.register(Financier)
