@@ -1,0 +1,1 @@
+{% load i18n project_tags %}{% if execution.budget %}({{ execution.deficit_percentage|budget_percent }}){% else %}· {% trans "Sin presupuesto asignado" %}{% endif %}

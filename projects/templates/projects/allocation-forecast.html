@@ -1,0 +1,17 @@
+{% load i18n project_tags %}
+<div class="budget-forecast">
+    {% if editing %}<p>{% trans "Presupuesto vigente" %} {{ current.budget|money_es }} · {% trans "Imputado" %} {{ current.spent|money_es }} · {% trans "Saldo actual" %} {{ current.balance|money_es }}</p>{% endif %}
+    <strong>{% trans "Previsión tras la imputación" %}</strong>
+    <dl class="budget-figures">
+        <div><dt>{% trans "Saldo resultante" %}</dt><dd{% if result.has_deficit %} class="budget-negative"{% endif %}>{{ result.balance|money_es }}</dd></div>
+        <div><dt>{% trans "Ejecución resultante" %}</dt><dd>{{ result.execution_percentage|budget_percent }}</dd></div>
+        <div><dt>{% trans "Pendiente del documento" %}</dt><dd>{{ remaining|money_es }}</dd></div>
+    </dl>
+    {% if result.has_deficit or warnings %}
+        <div class="budget-warning"><i class="fas fa-exclamation-triangle" aria-hidden="true"></i><div>
+            {% if result.has_deficit %}<strong class="budget-negative">{% trans "Déficit previsto de la partida" %} · {{ result.deficit|money_es }} {% include "project/budget-lines/deficit-percentage.html" with execution=result %}</strong>{% endif %}
+            {% for label, forecast in warnings %}<div>{{ label }} · {% trans "Déficit previsto" %} {{ forecast.deficit|money_es }} {% include "project/budget-lines/deficit-percentage.html" with execution=forecast %}</div>{% endfor %}
+            <div>{% trans "Puedes continuar con la imputación." %}</div>
+        </div></div>
+    {% endif %}
+</div>
