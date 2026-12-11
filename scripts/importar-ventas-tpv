@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  printf 'Uso: %s /ruta/datos_store.tar.gz [--apply]\n' "$0"
+  printf 'Por defecto simula la importación. Con --apply guarda las ventas nuevas.\n'
+}
+
+if [[ $# -eq 1 && ${1:-} == --help ]]; then
+  usage
+  exit 0
+fi
+
+if [[ $# -lt 1 || $# -gt 2 || ($# -eq 2 && $2 != --apply) ]]; then
+  usage >&2
+  exit 2
+fi
+
+archive=$1
+if [[ ! -f $archive ]]; then
+  printf 'Paquete no encontrado: %s\n' "$archive" >&2
+  exit 2
+fi
+
+project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+python_bin=${TPV_PYTHON:-python3}
+csv_dir=$(mktemp -d)
+trap 'rm -rf -- "$csv_dir"' EXIT
+
+company_mappings=$("$python_bin" - "$archive" "$csv_dir" <<'PY'
+import csv
+import shutil
+import sys
+import tarfile
+from pathlib import Path, PurePosixPath
+
+archive = Path(sys.argv[1])
+output = Path(sys.argv[2])
+required = {
+    "store_invoice.csv", "store_invoiceline.csv", "store_product.csv", "store_client.csv",
+}
+company_map = {"1": "2", "2": "22", "3": "4", "4": "8"}
+
+try:
+    extracted = set()
+    with tarfile.open(archive, "r|gz") as package:
+        for member in package:
+            path = PurePosixPath(member.name)
+            if len(path.parts) != 1 or path.name not in required:
+                continue
+            if not member.isfile() or path.name in extracted:
+                raise ValueError(f"Entrada CSV inválida o duplicada en el paquete: {path}.")
+            with package.extractfile(member) as source, (output / path.name).open("xb") as target:
+                shutil.copyfileobj(source, target)
+            extracted.add(path.name)
+
+    missing_files = required - extracted
+    if missing_files:
+        raise ValueError(f"Faltan CSV en el paquete: {', '.join(sorted(missing_files))}.")
+
+    with (output / "store_invoice.csv").open(encoding="utf-8-sig", newline="") as file:
+        rows = csv.DictReader(file, strict=True)
+        if not {"company_id", "typeinv"}.issubset(rows.fieldnames or []):
+            raise ValueError("store_invoice.csv debe contener company_id y typeinv.")
+        companies = {row["company_id"] or "" for row in rows if row["typeinv"] == "TPV"}
+
+    if not companies:
+        raise ValueError("El paquete no contiene ventas TPV.")
+    unknown = companies - company_map.keys()
+    if unknown:
+        unknown_ids = ", ".join(company or "(sin empresa)" for company in sorted(unknown))
+        raise ValueError(f"Falta la equivalencia de estas empresas de origen: {unknown_ids}.")
+except (OSError, EOFError, UnicodeError, tarfile.TarError, csv.Error, ValueError) as error:
+    sys.exit(str(error))
+
+for company in company_map:
+    if company in companies:
+        print(f"{company}={company_map[company]}")
+PY
+)
+
+args=(
+  "$csv_dir/store_invoice.csv"
+  "$csv_dir/store_invoiceline.csv"
+  "$csv_dir/store_product.csv"
+  "$csv_dir/store_client.csv"
+)
+while IFS= read -r mapping; do
+  args+=(--company "$mapping")
+done <<< "$company_mappings"
+
+if [[ $# -eq 2 ]]; then
+  args+=(--apply)
+fi
+
+cd -- "$project_dir"
+"$python_bin" manage.py import_tpv_sales "${args[@]}"

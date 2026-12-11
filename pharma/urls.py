@@ -167,6 +167,7 @@ urlpatterns = [
     path('patients/aux/procedure-not-done/', aux_views.procedure_not_done, name='patients-aux-procedure-not-done'),
     path('patients/aux/procedure-done/', aux_views.procedure_done, name='patients-aux-procedure-done'),
     path('patients/aux/procedure-export/', aux_views.procedure_export, name='patients-aux-procedure-export'),
+    path('patients/aux/procedure-export-pdf/', aux_views.procedure_export_pdf, name='patients-aux-procedure-export-pdf'),
 
     #---------------------- AUTO -----------------------
     path('autosave_field/', auto_views.autosave_field, name='autosave_field'),

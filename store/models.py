@@ -114,8 +114,19 @@ class Product(models.Model):
 
     @property
     def last_cost(self):
-        pvp = self.prices.filter(sale=False).order_by('-date').first()
-        return pvp.amount if pvp != None else 0
+        cost = self.latest_cost_amount
+        return cost if cost is not None else 0
+
+    @property
+    def latest_cost_amount(self):
+        return self.prices.filter(sale=False).order_by('-date', '-pk').values_list('amount', flat=True).first()
+
+    @property
+    def price_summary(self):
+        pvp = self.last_pvp
+        cost = self.latest_cost_amount
+        margin = 100 * (pvp - cost) / pvp if cost is not None and pvp > 0 else None
+        return {'pvp': pvp, 'cost': cost, 'margin_percent': margin}
 
     @property
     def get_tax(self):
@@ -407,8 +418,8 @@ class Invoice(models.Model):
     cash = models.BooleanField(verbose_name="Cash", default=True) # Cash / Card
     regulated = models.BooleanField(verbose_name="Regulated", default=False) # Receta / Venta libre
     number = models.IntegerField(verbose_name="Number", default=0)
-    paid_amount = models.DecimalField(max_digits=5, decimal_places=2, verbose_name="Paid amount", default=0)
-    diff_amount = models.DecimalField(max_digits=5, decimal_places=2, verbose_name="Diff amount", default=0)
+    paid_amount = models.DecimalField(max_digits=5, decimal_places=2, verbose_name="Paid amount", default=0, null=True)
+    diff_amount = models.DecimalField(max_digits=5, decimal_places=2, verbose_name="Diff amount", default=0, null=True)
     date = models.DateTimeField('Invoice date', default=datetime.now, blank=True, null=True)
     payment_date = models.DateTimeField('From date', default=datetime.max, blank=True, null=True)
     hashinv = models.CharField(max_length=50, verbose_name="Hash", default="")
@@ -416,12 +427,17 @@ class Invoice(models.Model):
     client_name = models.CharField(max_length=255, verbose_name="Client name", default="")
     client_dni = models.CharField(max_length=255, verbose_name="Client dni", default="")
     client_addr = models.CharField(max_length=255, verbose_name="Client addr", default="")
+    client_code = models.CharField(max_length=200, verbose_name="Client code at sale", blank=True, default="")
 
     client = models.ForeignKey(Client, on_delete=models.SET_NULL, verbose_name="Client", blank=True, null=True)
     company = models.ForeignKey(Company,on_delete=models.CASCADE,verbose_name='Empresa',blank=True,null=True,related_name="invoices")
 
     def __unicode__(self):
         return self.payment_date
+
+    @property
+    def display_client_code(self):
+        return self.client_code or (self.client.code if self.client_id else "")
 
     @classmethod
     def next_number(cls, company, mtype="UNKNOWN"):
@@ -516,6 +532,7 @@ class InvoiceLine(models.Model):
     discount = models.DecimalField(max_digits=5, decimal_places=2, verbose_name="Discount", default=0)
     discount_percent = models.DecimalField(max_digits=5, decimal_places=2, verbose_name="Discount Percent", default=0)
     tax = models.DecimalField(max_digits=5, decimal_places=2, verbose_name="Tax", default=0)
+    product_name = models.CharField(max_length=200, verbose_name="Product name at sale", blank=True, default="")
 
     delivery_note = models.ForeignKey(DeliveryNote, on_delete=models.CASCADE, verbose_name="Delivery Note", blank=True, null=True)
     product = models.ForeignKey(Product, on_delete=models.SET_NULL, verbose_name="Product", blank=True, null=True)
@@ -523,6 +540,10 @@ class InvoiceLine(models.Model):
 
     def __unicode__(self):
         return self.units
+
+    @property
+    def display_product_name(self):
+        return self.product_name or (self.product.name if self.product_id else "")
 
     @property
     def total(self):

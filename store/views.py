@@ -127,15 +127,37 @@ def purchase_delivery_note_detail(request, obj_id):
     ).order_by('product__name', 'pk')
     warehouses = accessible_store_companies(request.user).exclude(pk=note.company_id)
     products = Product.objects.filter(company=note.company).order_by('name', 'pk')
+    providers = Provider.objects.filter(company=note.company).order_by('name', 'pk')
     return render(request, "delivery-notes/delivery-note-detail.html", {
         'note': note,
         'inflows': inflows,
         'warehouses': warehouses,
         'products': products,
+        'providers': providers,
         # A note ID belongs to the current warehouse.  After changing it,
         # return to the list instead of trying to open that foreign note.
         'store_company_next': reverse('purchase-delivery-notes'),
     })
+
+
+@group_required("admins",)
+def purchase_delivery_note_provider(request, obj_id):
+    if request.method != 'POST':
+        return HttpResponseNotAllowed(['POST'])
+
+    note = get_object_or_404(PurchaseDeliveryNote, pk=obj_id, company=store_company(request))
+    provider_id = request.POST.get('provider_id', '').strip()
+    provider = None
+    if provider_id:
+        provider = Provider.objects.filter(pk=provider_id, company=note.company).first()
+        if provider is None:
+            messages.error(request, 'El proveedor seleccionado no pertenece a este almacén.')
+            return redirect('purchase-delivery-note-detail', obj_id=note.pk)
+
+    note.provider = provider
+    note.save(update_fields=['provider'])
+    messages.success(request, 'Proveedor del albarán actualizado.')
+    return redirect('purchase-delivery-note-detail', obj_id=note.pk)
 
 
 def update_delivery_note_totals(note):

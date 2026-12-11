@@ -27,6 +27,7 @@ urlpatterns = [
     path('cancel-sale/<slug:hashinv>/', views.cancel_sale, name='cancel-sale'),
     path('remove-sale/<slug:hashinv>/', views.remove_sale, name='remove-sale'),
 
+    path('sales/all/', views.sales, {'days': None}, name='get-all-sales'),
     path('sales/<int:days>/', views.sales, name='get-sales'),
     path('sales/', views.sales, name='get-sales'),
     path('save-paid-amount/', views.save_paid_amount, name='save-paid-amount'),

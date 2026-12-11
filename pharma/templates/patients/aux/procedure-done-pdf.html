@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="utf-8">
+    <title>Trámites terminados</title>
+    <style>
+        @page {
+            size: A4 landscape;
+            margin: 16mm 15mm 15mm;
+
+            @top-left {
+                content: string(report-title);
+                font: 9pt sans-serif;
+                color: #233d56;
+            }
+
+            @top-right {
+                content: "Emitido el " string(report-date);
+                font: 8pt sans-serif;
+                color: #46596c;
+            }
+
+            @bottom-left {
+                content: string(report-company);
+                font: 8pt sans-serif;
+                color: #46596c;
+                width: 215mm;
+                overflow-wrap: break-word;
+            }
+
+            @bottom-right {
+                content: "Página " counter(page) " de " counter(pages);
+                font: 8pt sans-serif;
+                color: #46596c;
+            }
+        }
+
+        @page :first {
+            margin-top: 12mm;
+
+            @top-left {
+                content: none;
+            }
+
+            @top-right {
+                content: none;
+            }
+        }
+
+        body {
+            margin: 0;
+            font: 9pt/1.35 sans-serif;
+            color: #192b3d;
+        }
+
+        .logos {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding-bottom: 4mm;
+            border-bottom: 0.3mm solid #aebfcc;
+        }
+
+        .logo-eu {
+            height: 28mm;
+        }
+
+        .partner-logos {
+            flex-shrink: 0;
+            width: 78mm;
+            font-size: 0;
+            text-align: right;
+            white-space: nowrap;
+        }
+
+        .partner-logos img {
+            vertical-align: middle;
+        }
+
+        .logo-political-watch {
+            height: 18mm;
+            margin-right: 9mm;
+        }
+
+        .logo-oxfam {
+            height: 10mm;
+        }
+
+        .report-heading {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            margin: 6mm 0 5mm;
+        }
+
+        .report-identity {
+            flex: 1;
+            min-width: 0;
+            margin-right: 8mm;
+        }
+
+        h1 {
+            margin: 0;
+            font: bold 24pt/1.15 serif;
+            color: #16344e;
+            string-set: report-title content();
+        }
+
+        .company {
+            margin: 2mm 0 0;
+            color: #46596c;
+            overflow-wrap: break-word;
+            string-set: report-company content();
+        }
+
+        .report-details {
+            flex-shrink: 0;
+            margin: 0;
+            padding: 2.5mm 4mm;
+            border-left: 0.6mm solid #7295af;
+            background: #f0f4f7;
+            white-space: nowrap;
+        }
+
+        .report-details > div {
+            display: inline-block;
+            vertical-align: top;
+        }
+
+        .report-details > div + div {
+            margin-left: 7mm;
+        }
+
+        .report-details dt {
+            margin-bottom: 0.6mm;
+            font-size: 7.5pt;
+            font-weight: bold;
+            color: #46596c;
+        }
+
+        .report-details dd {
+            margin: 0;
+            font-size: 10pt;
+            font-weight: bold;
+        }
+
+        .issued-on {
+            string-set: report-date content();
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            table-layout: fixed;
+        }
+
+        th, td {
+            padding: 1.8mm 2.2mm;
+            text-align: left;
+            vertical-align: top;
+            overflow-wrap: break-word;
+        }
+
+        thead tr:first-child th {
+            background: #233d56;
+            color: white;
+            font-size: 8pt;
+        }
+
+        thead tr:last-child th {
+            background: #e7eef4;
+            color: #233d56;
+            font-size: 8.5pt;
+            vertical-align: middle;
+        }
+
+        tbody td {
+            border-bottom: 0.2mm solid #d7e0e8;
+        }
+
+        tbody tr:nth-child(even) {
+            background: #f5f8fa;
+        }
+
+        .procedure-column {
+            border-left: 0.2mm solid #b1c2cf;
+        }
+
+        .date {
+            white-space: nowrap;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .empty {
+            padding: 5mm 2.2mm;
+            color: #46596c;
+        }
+
+        tr {
+            break-inside: avoid;
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <div class="logos">
+            <img class="logo-eu" src="logo-ue.png" alt="Cofinanciado por la Unión Europea">
+            <div class="partner-logos">
+                <img class="logo-political-watch" src="logo-political-watch.png" alt="Political Watch">
+                <img class="logo-oxfam" src="logo-oxfam-intermon.png" alt="Oxfam Intermón">
+            </div>
+        </div>
+        <div class="report-heading">
+            <div class="report-identity">
+                <h1>Trámites terminados</h1>
+                {% if company.name %}
+                    <p class="company">{{ company.name }}</p>
+                {% endif %}
+            </div>
+            <dl class="report-details">
+                <div>
+                    <dt>Fecha de emisión</dt>
+                    <dd class="issued-on date">{{ issued_on|date:"d-m-Y" }}</dd>
+                </div>
+                <div>
+                    <dt>Trámites incluidos</dt>
+                    <dd>{{ item_list|length }}</dd>
+                </div>
+            </dl>
+        </div>
+    </header>
+    <table>
+        <colgroup>
+            <col style="width: 14%">
+            <col style="width: 20%">
+            <col style="width: 12%">
+            <col style="width: 10%">
+            <col style="width: 11%">
+        </colgroup>
+        <colgroup>
+            <col style="width: 23%">
+            <col style="width: 10%">
+        </colgroup>
+        <thead>
+            <tr>
+                <th scope="colgroup" colspan="5">Datos del paciente</th>
+                <th scope="colgroup" colspan="2" class="procedure-column">Datos del trámite</th>
+            </tr>
+            <tr>
+                <th scope="col">Nombre</th>
+                <th scope="col">Apellidos</th>
+                <th scope="col">Fecha de nacimiento</th>
+                <th scope="col">NIF</th>
+                <th scope="col">N.º de historial</th>
+                <th scope="col" class="procedure-column">Trámite</th>
+                <th scope="col">Fecha</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for item in item_list %}
+                <tr>
+                    <td>{{ item.patient.nombre|default:"—" }}</td>
+                    <td>{{ item.patient.apellido|default:"—" }}</td>
+                    <td class="date">{{ item.patient.fecha_nacimiento|date:"d-m-Y"|default:"—" }}</td>
+                    <td>{{ item.patient.nif|default:"—" }}</td>
+                    <td>{{ item.patient.n_historial|default:"—" }}</td>
+                    <td class="procedure-column">{{ item.procedure.name|default:"—" }}</td>
+                    <td class="date">{{ item.date|date:"d-m-Y"|default:"—" }}</td>
+                </tr>
+            {% empty %}
+                <tr>
+                    <td class="empty" colspan="7">No hay trámites terminados.</td>
+                </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</body>
+</html>

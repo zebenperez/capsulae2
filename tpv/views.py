@@ -1,10 +1,12 @@
-from django.db.models import CharField, Q
+from django.core.paginator import Paginator
+from django.db.models import CharField, Prefetch, Q
 from django.db.models.functions import Cast
 from django.db.models.functions import Trim
 from django.http import HttpResponse, HttpResponseBadRequest, HttpResponseNotAllowed
-from django.shortcuts import render, redirect
+from django.shortcuts import get_object_or_404, render, redirect
 #from django.template.loader import render_to_string
 from django.urls import reverse
+from django.utils import timezone
 from dateutil.relativedelta import relativedelta
 #from weasyprint import HTML
 
@@ -341,9 +343,21 @@ def remove_sale(request, hashinv):
 def sales(request, days=7):
     try:
         company = request.user.company
-        limit_date = datetime.datetime.now() - relativedelta(days=days)
-        sales = Invoice.objects.filter(company=company, typeinv = 'TPV', date__gte = limit_date, date__lte = datetime.datetime.now()).order_by('-date')
-        return render(request, "tpv/sales.html", {'items':sales})
+        sales = Invoice.objects.filter(company=company, typeinv="TPV").select_related("client")
+        sales = sales.prefetch_related(Prefetch("lines", queryset=InvoiceLine.objects.select_related("product")))
+        sales = sales.order_by("-date", "-pk")
+        history_page = None
+        if days is None:
+            history_page = Paginator(sales, 50).get_page(request.GET.get("page"))
+            sales = history_page
+        else:
+            now = timezone.now()
+            sales = sales.filter(date__range=(now - relativedelta(days=days), now))
+        return render(request, "tpv/sales.html", {
+            "items": sales,
+            "history_page": history_page,
+            "can_remove_first": history_page is None,
+        })
     except Exception as e:
         print (show_exc(e))
         return (render(request, "error_exception.html", {'exc':str(e)}))
@@ -399,16 +413,20 @@ def order_ready(request, hashinv):
         print (show_exc(e))
         return redirect("tpv-index")
 
+def sale_receipt_date(value):
+    if value is not None and timezone.is_aware(value):
+        return timezone.make_naive(value, pytz.timezone("Atlantic/Canary"))
+    return value
+
+
 @group_required("managers")
 def print_sale(request, hashinv):
+    invoice = get_object_or_404(Invoice.objects.select_related("company"), hashinv=hashinv, company__manager=request.user)
     try:
-        invoice = Invoice.objects.get(hashinv=hashinv)
         height = invoice.lines.count() * 5 + 120
         width = 50
         profile = request.user.employee_profile
-        local_hour = datetime.datetime.now(pytz.timezone('Atlantic/Canary')).hour
-        diff = local_hour - invoice.date.hour
-        date = invoice.date if diff == 0 else invoice.date + datetime.timedelta(hours=diff)
+        date = sale_receipt_date(invoice.date)
         context = {'invoice':invoice, 'width':width, 'height':height, 'cash':invoice.cash, 'profile':profile, 'idate': date}
         return (render(request, "tpv/recibo.html", context))
 #        try:
@@ -423,13 +441,12 @@ def print_sale(request, hashinv):
 
 @group_required("managers")
 def print_invoice_sale(request, hashinv):
+    invoice = get_object_or_404(Invoice.objects.select_related("company"), hashinv=hashinv, company__manager=request.user)
     try:
-        invoice = Invoice.objects.get(hashinv=hashinv)
         #height = invoice.lines.count() * 5 + 120
         #width = 50
         profile = request.user.employee_profile
-        diff = datetime.datetime.now(pytz.timezone('Atlantic/Canary')).hour - invoice.date.hour
-        date = invoice.date if diff == 0 else invoice.date + datetime.timedelta(hours=diff)
+        date = sale_receipt_date(invoice.date)
         context = {'invoice':invoice, 'cash':invoice.cash, 'idate': date}
         #context = {'invoice':invoice, 'width':width, 'height':height, 'cash':invoice.cash, 'profile':profile, 'idate': date}
         try:
@@ -444,8 +461,8 @@ def print_invoice_sale(request, hashinv):
 
 @group_required("managers")
 def print_invoice_client(request):
+    invoice = get_object_or_404(Invoice, hashinv=request.GET.get("hashinv"), company__manager=request.user)
     try:
-        invoice = Invoice.objects.get(hashinv=request.GET["hashinv"])
         return (render(request, "tpv/client-form.html", {"invoice": invoice}))
     except Exception as e:
         print(show_exc(e))
@@ -457,7 +474,7 @@ def print_invoice_client_save(request):
         name = request.POST["name"]
         dni = request.POST["dni"]
         addr = request.POST["address"]
-        invoice = Invoice.objects.get(id=request.POST["invoice"])
+        invoice = Invoice.objects.get(id=request.POST["invoice"], company__manager=request.user)
         invoice.client_name = name
         invoice.client_dni = dni
         invoice.client_addr = addr

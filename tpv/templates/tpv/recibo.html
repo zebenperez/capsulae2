@@ -10,13 +10,13 @@
     </head>
     <body>
         <table border="0" width="100%">
-            <tr> <td colspan="2" align="center"> VILLAFAINA BARROSO, ANTONIO </td></tr>
-            <tr> <td colspan="2" align="center"> La Hoyita, 24</td></tr>
-            <tr> <td colspan="2" align="center"> Granadilla de Abona</td></tr>
-            <tr> <td  align="left"> DNI/CIF:08875218R </td><td align="right"> Fecha: {{idate|date:'d/m/Y H:i'}}</td></tr>
-            <tr> <td > Tfno: 922391217 </td><td align="right"> Factura simple.:0-{{invoice.number}}</td></tr>
+            <tr> <td colspan="2" align="center">{{invoice.company.name}}</td></tr>
+            <tr> <td colspan="2" align="center">{{invoice.company.main_address}}</td></tr>
+            <tr> <td colspan="2" align="center">{{invoice.company.town}}</td></tr>
+            <tr> <td align="left"> DNI/CIF: {{invoice.company.code}} </td><td align="right"> Fecha: {{idate|date:'d/m/Y H:i'}}</td></tr>
+            <tr> <td> Tfno: {{invoice.company.phone}} </td><td align="right"> Factura simple.:0-{{invoice.number}}</td></tr>
             <tr> 
-                <td colspan="2">Cliente: {% if invoice.client %}{{invoice.client.code}}{% else %}CONTADO{% endif %}</td>
+                <td colspan="2">Cliente: {% if invoice.client_id or invoice.client_code %}{{invoice.display_client_code}}{% else %}CONTADO{% endif %}</td>
             </tr>
             <tr>
                 <td colspan="2">{{invoice.client_name}}</td>
@@ -39,7 +39,7 @@
             </tr>
             {% for line in invoice.lines.all  %}
             <tr>
-                <td>{{line.product.name}}</td>
+                <td>{{line.display_product_name}}</td>
                 <td>RP</td>
                 <td>{{line.units}}</td>
                 <td align="right">{{line.unit_price|floatformat:2}}</td>

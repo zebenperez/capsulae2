@@ -1,6 +1,14 @@
+from pathlib import Path
+
+from django.conf import settings
 from django.http import HttpResponse
 from django.shortcuts import render
 from django.db.models import Q
+from django.template.loader import render_to_string
+from django.utils import timezone
+from django.views.decorators.cache import never_cache
+from weasyprint import HTML
+
 from .models import Pacientes
 from capsulae2.decorators import group_required
 from capsulae2.commons import get_or_none
@@ -123,20 +131,42 @@ def procedure_not_done(request):
     p_list = PatientProcedure.objects.filter(full_query)
     return render(request, "patients/aux/procedure-not-done.html", {"item_list": p_list,})
 
+def _completed_procedures(company):
+    if company is None:
+        return PatientProcedure.objects.none()
+    return PatientProcedure.objects.filter(
+        Q(patient__id_user__company=company) | Q(patient__id_user__user_companies=company),
+        done=True,
+    ).select_related("patient", "procedure").distinct()
+
+
 @group_required("admins","managers")
 def procedure_done(request):
-    comp = Company.get_by_user(request.user)
-    full_query = Q(**{'done': True})
-    full_query &= (Q(**{'patient__id_user__company': comp}) | Q(**{'patient__id_user__user_companies__in': [comp]}))
-    p_list = PatientProcedure.objects.filter(full_query)
-    return render(request, "patients/aux/procedure-done.html", {"item_list": p_list,})
+    return render(request, "patients/aux/procedure-done.html", {
+        "item_list": _completed_procedures(Company.get_by_user(request.user)),
+    })
+
+
+@group_required("admins","managers")
+@never_cache
+def procedure_export_pdf(request):
+    company = Company.get_by_user(request.user)
+    html = render_to_string("patients/aux/procedure-done-pdf.html", {
+        "company": company,
+        "issued_on": timezone.localdate(),
+        "item_list": _completed_procedures(company),
+    })
+    logo_dir = Path(settings.BASE_DIR, "static", "imgs", "procedure-reports")
+    pdf = HTML(string=html, base_url=logo_dir.as_uri() + "/").write_pdf()
+    return HttpResponse(
+        pdf,
+        content_type="application/pdf",
+        headers={"Content-Disposition": 'attachment; filename="tramites-terminados.pdf"'},
+    )
 
 @group_required("admins","managers")
 def procedure_export(request):
-    comp = Company.get_by_user(request.user)
-    full_query = Q(**{'done': True})
-    full_query &= (Q(**{'patient__id_user__company': comp}) | Q(**{'patient__id_user__user_companies__in': [comp]}))
-    p_list = PatientProcedure.objects.filter(full_query)
+    p_list = _completed_procedures(Company.get_by_user(request.user))
 
     response = HttpResponse( content_type='text/csv', headers={'Content-Disposition': 'attachment; filename="tramites.csv"'},)
 

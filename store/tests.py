@@ -172,6 +172,31 @@ class PurchaseDeliveryNoteLineRemovalTests(TestCase):
         session[STORE_COMPANY_SESSION_KEY] = self.company.pk
         session.save()
 
+    def test_updates_the_delivery_note_provider(self):
+        provider = Provider.objects.create(company=self.company, code="PROV-01", name="Proveedor corregido")
+
+        response = self.client.post(
+            reverse("purchase-delivery-note-provider", args=[self.note.pk]),
+            {"provider_id": provider.pk},
+        )
+
+        self.assertRedirects(response, reverse("purchase-delivery-note-detail", args=[self.note.pk]))
+        self.note.refresh_from_db()
+        self.assertEqual(self.note.provider, provider)
+
+    def test_does_not_assign_a_provider_from_another_company(self):
+        other_company = Company.objects.create(code="STORE-TWO", name="Almacén dos", manager=self.user)
+        foreign_provider = Provider.objects.create(company=other_company, code="PROV-02", name="Proveedor ajeno")
+
+        response = self.client.post(
+            reverse("purchase-delivery-note-provider", args=[self.note.pk]),
+            {"provider_id": foreign_provider.pk},
+        )
+
+        self.assertRedirects(response, reverse("purchase-delivery-note-detail", args=[self.note.pk]))
+        self.note.refresh_from_db()
+        self.assertIsNone(self.note.provider)
+
     def test_removes_one_line_and_recalculates_the_delivery_note(self):
         response = self.client.post(
             reverse("purchase-delivery-note-lines", args=[self.note.pk]),
