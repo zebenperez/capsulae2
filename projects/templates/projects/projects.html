@@ -2,7 +2,9 @@
 {% load i18n static project_tags l10n %}
 
 {% block central_content %}
-    <link rel="stylesheet" href="{% static 'css/projects.css' %}?v=budget-execution-v1">
+    <link rel="stylesheet" href="{% static 'css/projects.css' %}?v=invoice-supplier-v1">
+    <script src="{% static 'js/invoice-supplier.js' %}?v=1"></script>
+    <script src="{% static 'js/invoice-batch.js' %}?v=2"></script>
     <div class="projects-ui">
         <div class="projects-shell">
             <div class="projects-area-tabs" role="tablist" aria-label="{% trans 'Áreas de proyectos' %}">
@@ -322,7 +324,7 @@
                         <div class="invoice-header-actions">
                             <button type="button" class="project-btn project-btn-ghost ark" data-url="{% url "invoice-import" %}"
                                 data-target-modal="common-modal">
-                                <i class="fas fa-download"></i> {% trans 'Importar factura' %}
+                                <i class="fas fa-download"></i> {% trans 'Importar facturas' %}
                             </button>
                             <button type="button" class="project-btn project-btn-primary ark" data-url="{% url "invoice-form" %}"
                                 data-target-modal="common-modal">

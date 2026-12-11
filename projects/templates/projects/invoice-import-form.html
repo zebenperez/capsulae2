@@ -1,4 +1,4 @@
-{% load i18n %}
+{% load i18n l10n %}
 
 <div class="project-modal invoice-import-modal">
     <div class="project-modal-close">
@@ -7,9 +7,9 @@
         </button>
     </div>
 
-    <h2>{% if attachment_mode %}{% if replacing_document %}{% trans "Sustituir documento" %}{% else %}{% trans "Adjuntar documento" %}{% endif %}{% else %}{% trans "Importar factura" %}{% endif %}</h2>
+    <h2>{% if attachment_mode %}{% if replacing_document %}{% trans "Sustituir documento" %}{% else %}{% trans "Adjuntar documento" %}{% endif %}{% else %}{% trans "Importar facturas" %}{% endif %}</h2>
     <p class="project-muted">
-        {% if attachment_mode %}{% trans "Selecciona el documento físico que se asociará a esta factura." %}{% else %}{% trans "Selecciona una factura o ticket. El sistema analizará el documento y extraerá automáticamente sus datos." %}{% endif %}
+        {% if attachment_mode %}{% trans "Selecciona el documento físico que se asociará a esta factura." %}{% else %}{% trans "Selecciona o arrastra facturas y tickets. Podrás revisar los datos de cada documento antes de guardarlo." %}{% endif %}
     </p>
 
     <form id="invoice-import-form" enctype="multipart/form-data">
@@ -17,11 +17,12 @@
         {% if attachment_mode %}<input type="hidden" name="obj_id" value="{{ invoice.id }}">{% endif %}
         <div class="invoice-import-panel">
             <input type="file" class="invoice-import-file-input" id="invoice-import-document" name="invoice_document"
-                accept="application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg" aria-label="{% trans 'Seleccionar factura o ticket' %}" required>
+                accept="application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg" aria-label="{% trans 'Seleccionar factura o ticket' %}"
+                {% if attachment_mode %}required{% else %}multiple data-limit="{{ batch_limit|unlocalize }}" data-max-bytes="{{ document_limit|unlocalize }}"{% endif %}>
             <div class="invoice-import-choice-grid" id="invoice-import-choice-grid">
                 <button type="button" class="invoice-import-choice" id="invoice-file-open" aria-controls="invoice-import-document" aria-pressed="false">
                     <span class="invoice-import-choice-icon"><i class="far fa-file-alt" aria-hidden="true"></i><i class="fas fa-arrow-up" aria-hidden="true"></i></span>
-                    <span class="invoice-import-choice-copy"><strong>{% trans "Seleccionar archivo" %}</strong><small>{% trans "PDF, PNG, JPG o JPEG" %}</small></span>
+                    <span class="invoice-import-choice-copy"><strong>{% if attachment_mode %}{% trans "Seleccionar archivo" %}{% else %}{% trans "Seleccionar archivos" %}{% endif %}</strong><small>{% trans "PDF, PNG, JPG o JPEG" %}{% if not attachment_mode %} · {% blocktrans %}Hasta {{ batch_limit }} archivos{% endblocktrans %}{% endif %}</small></span>
                 </button>
                 <div class="invoice-import-choice-separator" id="invoice-import-choice-separator" aria-hidden="true"><span>{% trans "o" %}</span></div>
                 <button type="button" class="invoice-import-choice invoice-camera-open" id="invoice-camera-open" aria-pressed="false" hidden>
@@ -67,6 +68,13 @@
                         </div>
                     </div>
                 </section>
+                {% if not attachment_mode %}
+                    <section class="invoice-batch" hidden>
+                        <strong role="status" aria-live="polite"></strong>
+                        <progress aria-label="{% trans 'Progreso del análisis' %}" hidden></progress>
+                        <ul></ul>
+                    </section>
+                {% endif %}
                 <div class="invoice-import-file-summary" id="invoice-import-file-summary" role="status" aria-live="polite" hidden></div>
                 <div class="invoice-import-preview" id="invoice-import-preview" hidden></div>
                 <div class="invoice-import-error-message" id="invoice-import-client-error" role="alert" hidden></div>
@@ -116,6 +124,7 @@
         var capturedBlob = null;
         var capturedPhotoUrl = null;
         var selectedMethod = null;
+        var batch = null;
 
         function setSubmitEnabled(enabled) {
             submitButton.prop("disabled", !enabled).attr("aria-disabled", enabled ? "false" : "true");
@@ -195,6 +204,10 @@
                 video: { facingMode: { ideal: "environment" } },
                 audio: false
             }).then(function(stream){
+                if (cameraPanel.prop("hidden") || !cameraVideo.isConnected) {
+                    stream.getTracks().forEach(function(track){ track.stop(); });
+                    return;
+                }
                 cameraStream = stream;
                 cameraVideo.srcObject = stream;
                 cameraStatus.text("{% trans 'Cámara preparada. Alinea la factura y pulsa Capturar.' %}");
@@ -261,6 +274,12 @@
             }
             var filename = "factura-capturada-" + Date.now() + ".jpg";
             var capturedFile = new File([capturedBlob], filename, { type: "image/jpeg", lastModified: Date.now() });
+            if (batch) {
+                closeCamera(false);
+                setSelectedMethod("camera");
+                batch.add([capturedFile], false, "camera");
+                return;
+            }
             var transfer = new DataTransfer();
             transfer.items.add(capturedFile);
             input[0].files = transfer.files;
@@ -273,9 +292,11 @@
 
         $("#invoice-camera-repeat").off("click.invoiceCamera").on("click.invoiceCamera", openCamera);
         $("#invoice-camera-delete").off("click.invoiceCamera").on("click.invoiceCamera", function(){
-            input.val("");
             closeCamera(false);
-            resetPreview();
+            if (!batch) {
+                input.val("");
+                resetPreview();
+            }
             cameraOpen.trigger("focus");
         });
         $(".invoice-camera-cancel").off("click.invoiceCamera").on("click.invoiceCamera", function(){ closeCamera(true); });
@@ -359,66 +380,62 @@
             setSubmitEnabled(true);
         }
 
-        function validateClientFile(file) {
-            if (!file) {
-                resetPreview();
-                return;
-            }
-            input.data("invoiceImportValidating", true);
-            input.data("invoiceImportValid", false);
-
+        async function inspectFile(file) {
             var extension = extensionFor(file);
-            if (allowedExtensions.indexOf(extension) < 0) {
-                resetPreview();
-                setClientError("{% trans 'El archivo debe ser PDF, PNG, JPG o JPEG.' %}");
-                input.removeData("invoiceImportValidating");
-                return;
-            }
-            if (file.type && allowedMimeTypes.indexOf(file.type) < 0) {
-                resetPreview();
-                setClientError("{% trans 'El tipo MIME del archivo no está permitido.' %}");
-                input.removeData("invoiceImportValidating");
-                return;
-            }
-
-            var reader = new FileReader();
-            reader.onload = function(event) {
-                var bytes = new Uint8Array(event.target.result || []);
-                var detectedMime = detectedMimeFromSignature(bytes);
-                var expectedMime = extension === ".pdf" ? "application/pdf" : (extension === ".png" ? "image/png" : "image/jpeg");
-                if (!detectedMime) {
-                    resetPreview();
-                    setClientError("{% trans 'El contenido del archivo no corresponde a un PDF, PNG o JPEG válido.' %}");
-                }
-                else if (detectedMime !== expectedMime) {
-                    resetPreview();
-                    setClientError("{% trans 'La extensión del archivo no coincide con su contenido real.' %}");
-                }
-                else {
-                    setClientError("");
-                    renderSelectedFile(file, detectedMime);
-                }
-                input.removeData("invoiceImportValidating");
-            };
-            reader.onerror = function() {
-                resetPreview();
-                setClientError("{% trans 'No se ha podido leer el archivo seleccionado.' %}");
-                input.removeData("invoiceImportValidating");
-            };
-            reader.readAsArrayBuffer(file.slice(0, 16));
+            if (allowedExtensions.indexOf(extension) < 0)
+                throw new Error("{% trans 'El archivo debe ser PDF, PNG, JPG o JPEG.' %}");
+            if (file.type && allowedMimeTypes.indexOf(file.type) < 0)
+                throw new Error("{% trans 'El tipo MIME del archivo no está permitido.' %}");
+            var bytes = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+            var detectedMime = detectedMimeFromSignature(bytes);
+            var expectedMime = extension === ".pdf" ? "application/pdf" : (extension === ".png" ? "image/png" : "image/jpeg");
+            if (!detectedMime)
+                throw new Error("{% trans 'El contenido del archivo no corresponde a un PDF, PNG o JPEG válido.' %}");
+            if (detectedMime !== expectedMime)
+                throw new Error("{% trans 'La extensión del archivo no coincide con su contenido real.' %}");
+            return detectedMime;
         }
 
+        async function validateClientFile(file) {
+            var method = selectedMethod;
+            resetPreview();
+            if (!file) return;
+            input.data("invoiceImportValidating", true);
+            try {
+                var mime = await inspectFile(file);
+                if (input[0].files[0] === file) {
+                    setSelectedMethod(method);
+                    renderSelectedFile(file, mime);
+                }
+            } catch (error) {
+                if (input[0].files[0] === file) setClientError(error.message);
+            } finally {
+                input.removeData("invoiceImportValidating");
+            }
+        }
+
+        {% if not attachment_mode %}
+        batch = createInvoiceBatch({
+            root: importModal, input, submitButton, inspectFile, formatSize, resetPreview, setSelectedMethod,
+            renderSelectedFile, setSubmitEnabled, closeCamera
+        });
+        {% endif %}
         input.off("change.invoiceImport").on("change.invoiceImport", function(){
             closeCamera(false);
             setSelectedMethod("file");
-            validateClientFile(this.files && this.files.length ? this.files[0] : null);
+            if (batch) batch.add(Array.from(this.files));
+            else validateClientFile(this.files[0]);
         });
 
-        summary.off("click.invoiceImportChange").on("click.invoiceImportChange", ".invoice-import-change", function(){ input.trigger("click"); });
-        summary.off("click.invoiceImportRemove").on("click.invoiceImportRemove", ".invoice-import-remove", function(){
+        summary.on("click", ".invoice-import-change", function(){
+            if (batch) batch.replace();
+            else input.trigger("click");
+        });
+        summary.on("click", ".invoice-import-remove", function(){
             input.val("");
             closeCamera(false);
-            resetPreview();
+            if (batch) batch.clear();
+            else resetPreview();
             fileChoice.trigger("focus");
         });
 
@@ -429,6 +446,11 @@
             var form = $("#" + obj.data("form"));
             if (!form.length)
                 return;
+            if (batch && batch.start()) {
+                e.preventDefault();
+                e.stopImmediatePropagation();
+                return;
+            }
             if (form[0].checkValidity && !form[0].checkValidity()) {
                 form[0].reportValidity();
                 e.preventDefault();
@@ -449,6 +471,7 @@
             }
 
             var data = new FormData(form[0]);
+            if (batch) data.set("invoice_document", batch.singleFile());
             stopCamera();
             if (!data.get("csrfmiddlewaretoken"))
                 data.append("csrfmiddlewaretoken", getCsrfToken());

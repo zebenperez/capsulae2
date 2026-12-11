@@ -1,0 +1,67 @@
+{% load i18n %}
+<div class="invoice-supplier-match" id="invoice-supplier-match" role="{% if supplier_match.unique_exact %}status{% else %}alert{% endif %}" aria-live="polite"
+    data-tax-id="{{ supplier_match.normalized_tax_id }}" data-name="{{ supplier_form.initial.name }}">
+    <div class="invoice-supplier-selected" hidden></div>
+    <div class="invoice-supplier-proposal">
+        {% if not supplier_match.normalized_tax_id %}
+            <p>{% trans "No fue posible identificar el NIF/CIF del proveedor. Puedes seleccionarlo manualmente." %}</p>
+        {% elif supplier_match.unique_exact %}
+            <p>{% blocktrans with name=supplier_match.unique_exact.name nif=supplier_match.unique_exact.nif %}Se ha identificado el proveedor {{ name }}, con NIF/CIF {{ nif }}. Revisa que sea correcto antes de guardar.{% endblocktrans %}</p>
+            {% if supplier_name_differs %}
+                <p class="invoice-import-alert invoice-import-alert-warning">{% blocktrans with name=supplier_form.initial.name %}La razón social que figura en la factura es “{{ name }}”. Comprueba que corresponde al proveedor registrado.{% endblocktrans %}</p>
+            {% endif %}
+        {% elif supplier_match.exact_matches %}
+            <p>{% trans "Hay varios proveedores registrados con este NIF/CIF. Selecciona el proveedor correcto." %}</p>
+            <div class="invoice-supplier-suggestions">
+                {% for candidate in supplier_match.exact_matches %}
+                    <div><span><strong>{{ candidate.name }}</strong><small>{{ candidate.nif }}</small></span><button type="button" class="project-btn project-btn-ghost invoice-supplier-select" data-supplier-id="{{ candidate.id }}" data-supplier-nif="{{ candidate.nif }}">{% trans "Seleccionar proveedor" %}</button></div>
+                {% endfor %}
+            </div>
+        {% elif supplier_match.suggestions %}
+            <p>{% blocktrans with nif=supplier_match.original_tax_id %}No se encontró ningún proveedor con el NIF/CIF exacto “{{ nif }}”. Hemos encontrado los siguientes proveedores similares:{% endblocktrans %}</p>
+            <div class="invoice-supplier-suggestions">
+                {% for candidate in supplier_match.suggestions %}
+                    <div><span><strong>{{ candidate.name }}</strong><small>{{ candidate.nif }}</small></span><button type="button" class="project-btn project-btn-ghost invoice-supplier-select" data-supplier-id="{{ candidate.id }}" data-supplier-nif="{{ candidate.nif }}">{% trans "Seleccionar proveedor" %}</button></div>
+                {% endfor %}
+            </div>
+        {% else %}
+            <strong>{% trans "Proveedor no registrado" %}</strong>
+            <p>{% trans "Revisa los datos del emisor antes de crear el proveedor o selecciona uno existente." %}</p>
+        {% endif %}
+        {% if not supplier_match.exact_matches %}
+            <div class="invoice-supplier-preview">
+                <strong>{{ supplier_form.initial.name|default:"Proveedor sin identificar" }}</strong>
+                {% if supplier_form.initial.nif %}<span>{{ supplier_form.initial.nif }}</span>{% endif %}
+                {% if supplier_form.initial.address %}<span>{{ supplier_form.initial.address }}</span>{% endif %}
+                {% if supplier_form.initial.email %}<span>{{ supplier_form.initial.email }}</span>{% endif %}
+                {% if supplier_form.initial.phone %}<span>{{ supplier_form.initial.phone }}</span>{% endif %}
+                {% if supplier_form.initial.contact_person %}<span>{{ supplier_form.initial.contact_person }}</span>{% endif %}
+            </div>
+            <div class="invoice-supplier-actions">
+                <button type="button" class="project-btn project-btn-primary invoice-supplier-create" aria-expanded="false" aria-controls="invoice-supplier-form">
+                    <i class="fas fa-plus" aria-hidden="true"></i> {% trans "Crear proveedor" %}
+                </button>
+                <button type="button" class="project-btn project-btn-ghost invoice-supplier-existing">{% trans "Seleccionar existente" %}</button>
+            </div>
+            <form id="invoice-supplier-form" method="post" action="{% url 'invoice-import-supplier' pending_import.token %}" hidden>
+                {% csrf_token %}
+                <h3>{% trans "Nuevo proveedor" %}</h3>
+                <p>{% trans "Revisa los datos del emisor. El proveedor se registrará aunque después omitas la factura." %}</p>
+                <div class="project-form-grid project-form-grid-two">
+                    {% for field in supplier_form %}
+                        <div class="project-form-field{% if field.name == 'address' or field.name == 'name' %} project-form-field-wide{% endif %}">
+                            <label for="{{ field.id_for_label }}">{{ field.label }}{% if field.field.required %} *{% endif %}</label>
+                            {{ field }}
+                            <span class="project-field-error" hidden></span>
+                        </div>
+                    {% endfor %}
+                </div>
+                <div class="invoice-supplier-errors" role="alert" hidden></div>
+                <div class="invoice-supplier-actions">
+                    <button type="button" class="project-btn project-btn-ghost invoice-supplier-cancel">{% trans "Cancelar" %}</button>
+                    <button type="submit" class="project-btn project-btn-primary">{% trans "Crear y vincular" %}</button>
+                </div>
+            </form>
+        {% endif %}
+    </div>
+</div>

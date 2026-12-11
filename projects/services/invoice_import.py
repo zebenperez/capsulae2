@@ -1,6 +1,6 @@
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -46,6 +46,14 @@ class InvoiceImportResult:
     invoice: Invoice
     supplier: Supplier = None
     validation: dict = None
+
+
+def get_import_batch_limit():
+    configured = getattr(settings, "INVOICE_IMPORT_BATCH_LIMIT", os.getenv("INVOICE_IMPORT_BATCH_LIMIT", "20"))
+    try:
+        return max(1, int(configured))
+    except (TypeError, ValueError):
+        return 20
 
 
 def get_amount_tolerance():
@@ -198,6 +206,11 @@ def serialize_extracted_data(data):
         "fecha_pago": data.fecha_pago,
         "nif_proveedor": data.nif_proveedor,
         "nif_proveedor_original": data.nif_proveedor_original,
+        "nombre_proveedor": data.nombre_proveedor,
+        "direccion_proveedor": data.direccion_proveedor,
+        "email_proveedor": data.email_proveedor,
+        "telefono_proveedor": data.telefono_proveedor,
+        "contacto_proveedor": data.contacto_proveedor,
         "base": str(data.base) if data.base is not None else None,
         "igic": str(data.igic) if data.igic is not None else None,
         "iva": str(data.iva) if data.iva is not None else None,
@@ -214,6 +227,11 @@ def deserialize_extracted_data(payload):
         fecha_pago=payload.get("fecha_pago"),
         nif_proveedor=payload.get("nif_proveedor"),
         nif_proveedor_original=payload.get("nif_proveedor_original"),
+        nombre_proveedor=payload.get("nombre_proveedor"),
+        direccion_proveedor=payload.get("direccion_proveedor"),
+        email_proveedor=payload.get("email_proveedor"),
+        telefono_proveedor=payload.get("telefono_proveedor"),
+        contacto_proveedor=payload.get("contacto_proveedor"),
         base=money(payload.get("base")),
         igic=money(payload.get("igic")),
         iva=money(payload.get("iva")),
@@ -221,6 +239,15 @@ def deserialize_extracted_data(payload):
         total=money(payload.get("total")),
         concepto=payload.get("concepto"),
     )
+
+
+def missing_invoice_taxes(data):
+    return tuple(name for name in ("iva", "igic", "irpf") if getattr(data, name) is None)
+
+
+def invoice_review_amounts(data):
+    # Keep the original nulls on the pending import so confirmation can be checked on save.
+    return replace(data, **{name: Decimal("0.00") for name in missing_invoice_taxes(data)})
 
 
 def extracted_data_to_initial(data):
@@ -305,6 +332,9 @@ def complete_pending_import(owner, token, invoice_form):
     try:
         with transaction.atomic():
             pending_import = get_reviewable_pending_import(owner, token, lock=True)
+            extracted = deserialize_extracted_data(pending_import.get_extracted_data())
+            if missing_invoice_taxes(extracted) != invoice_form.missing_taxes:
+                raise PendingInvoiceImportUnavailable("El análisis ha cambiado. Vuelve a revisar los impuestos.")
             pending_import.temporary_document.open("rb")
             temporary_document = pending_import.temporary_document
             temporary_document.content_type = pending_import.detected_mime

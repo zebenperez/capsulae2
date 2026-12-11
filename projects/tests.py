@@ -8,7 +8,7 @@ from django.contrib.auth.models import User
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.core.management import call_command
-from django.test import TestCase, override_settings
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 from django.utils import timezone
 from PIL import Image
@@ -1383,6 +1383,7 @@ class ProjectInvoiceDashboardTests(TestCase):
         self.assertContains(response, "Seleccionar archivo")
         self.assertContains(response, "Tomar foto")
         self.assertContains(response, reverse("invoice-physical-document-upload"))
+        self.assertIsNone(BeautifulSoup(response.content, "html.parser").select_one("input[multiple]"))
         self.assertNotContains(response, "Analizar factura")
 
     @patch("projects.views.extract_invoice_data")
@@ -1655,6 +1656,94 @@ class ProjectInvoiceDashboardTests(TestCase):
         self.assertEqual(normalize_tax_id("ES-FOREIGN-12"), "ESFOREIGN12")
         self.assertEqual(normalize_tax_id("OIL-S5B8"), "OILS5B8")
 
+    @patch("projects.views.extract_invoice_data")
+    def test_create_supplier_from_review_and_reuse_in_batch(self, extract):
+        extract.return_value = self._extraction(
+            nombre_proveedor="Proveedor <Centro>", direccion_proveedor="Calle 1",
+            telefono_proveedor="+34 123", email_proveedor="ventas@example.com", contacto_proveedor="Ana",
+        )
+        review = self.client.post(reverse("invoice-import"), {"invoice_document": self._pdf_upload()})
+        pending = review.context["pending_import"]
+        batch = self.client.post(reverse("invoice-import"), {
+            "invoice_document": self._png_upload(), "batch": "1",
+        }).json()
+        for response in (review, self.client.get(batch["review_url"])):
+            page = BeautifulSoup(response.content, "html.parser")
+            editor = page.select_one("#invoice-supplier-form")
+            self.assertIsNone(editor.find_parent("form"))
+            self.assertEqual(editor.select_one("[name=name]")["value"], "Proveedor <Centro>")
+            self.assertEqual(editor.select_one("[name=nif]")["value"], "B12345678")
+            self.assertEqual(editor.select_one("[name=contact_person]")["value"], "Ana")
+            self.assertEqual(editor.select_one("[name=phone]")["value"], "+34 123")
+            self.assertEqual(editor.select_one("[name=email]")["value"], "ventas@example.com")
+            self.assertEqual(editor.select_one("[name=address]").text.strip(), "Calle 1")
+        self.assertFalse(Supplier.objects.exists())
+        result = self.client.post(reverse("invoice-import-supplier", args=[pending.token]), {
+            "name": "Proveedor corregido", "nif": " es B-12345678 ", "email": "ventas@example.com",
+            "address": "Calle 2", "phone": "+34 123", "contact_person": "Ana",
+        })
+        self.assertEqual(result.status_code, 201)
+        supplier = Supplier.objects.get()
+        self.assertEqual(result.json(), {"id": supplier.pk, "name": "Proveedor corregido", "nif": "B12345678"})
+        self.assertEqual(supplier.address, "Calle 2")
+        self.assertFalse(Invoice.objects.exists())
+        other = self.client.get(batch["review_url"])
+        self.assertNotContains(other, 'id="invoice-supplier-form"')
+        self.assertContains(other, "La razón social que figura en la factura")
+        self.assertEqual(other.context["form"].initial["supplier"], supplier.id)
+        self.assertEqual(extract.call_count, 2)
+        saved = self.client.post(reverse("invoice-save"), self._invoice_form_data(pending, supplier=supplier.pk))
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(Invoice.objects.get().supplier, supplier)
+        self.assertEqual(self.client.post(reverse("invoice-import-supplier", args=[pending.token]), {
+            "name": "Otro", "nif": "B33333333",
+        }).status_code, 409)
+        self.assertEqual(Supplier.objects.count(), 1)
+
+    @patch("projects.views.extract_invoice_data")
+    def test_supplier_creation_requires_owner_live_review_and_csrf(self, extract):
+        extract.return_value = self._extraction(nif_proveedor=None, nombre_proveedor="Solo nombre")
+        result = self.client.post(reverse("invoice-import"), {"invoice_document": self._pdf_upload()})
+        self.assertContains(result, "Crear proveedor")
+        pending = PendingInvoiceImport.objects.get()
+        url = reverse("invoice-import-supplier", args=[pending.token])
+        data = {"name": "Manual", "nif": "B12345678"}
+        self.assertEqual(self.client.get(url).status_code, 405)
+        protected = Client(enforce_csrf_checks=True)
+        protected.force_login(self.user)
+        self.assertEqual(protected.post(url, data).status_code, 403)
+        self.client.force_login(User.objects.create_superuser("supplier-other", "other@example.com", "test"))
+        self.assertEqual(self.client.post(url, data).status_code, 409)
+        self.client.force_login(self.user)
+        errors = self.client.post(url, {"name": " ", "nif": "----", "email": "wrong"})
+        self.assertEqual(errors.status_code, 400)
+        self.assertEqual(set(errors.json()["errors"]), {"name", "email", "nif"})
+        PendingInvoiceImport.objects.update(expires_at=timezone.now() - timedelta(minutes=1))
+        self.assertEqual(self.client.post(url, data).status_code, 409)
+        self.assertFalse(Supplier.objects.exists())
+
+    @patch("projects.views.extract_invoice_data")
+    def test_batch_supplier_conflict_does_not_overwrite_existing_record(self, extract):
+        extract.return_value = self._extraction(nombre_proveedor="Emisor")
+        batch = self.client.post(reverse("invoice-import"), {
+            "invoice_document": self._pdf_upload(), "batch": "1",
+        }).json()
+        pending = self.client.get(batch["review_url"]).context["pending_import"]
+        rejected = self.client.post(reverse("invoice-save"), self._invoice_form_data(
+            pending, total_amount="200.00", batch="1",
+        ))
+        self.assertContains(rejected, 'name="name" value="Emisor"', status_code=400)
+        url = reverse("invoice-import-supplier", args=[pending.token])
+        saved = self.client.post(url, {"name": "Emisor", "nif": "B12345678"})
+        self.assertEqual(saved.status_code, 201)
+        conflict = self.client.post(url, {"name": "Nombre distinto", "nif": "ES B-12345678"})
+        self.assertEqual(conflict.status_code, 409)
+        self.assertEqual(conflict.json()["matches"], [saved.json()])
+        self.assertEqual(Supplier.objects.get().name, "Emisor")
+        Supplier.objects.update(nif="B-12345678")
+        self.assertEqual(self.client.post(url, {"name": "Otro", "nif": "B12345678"}).status_code, 409)
+        self.assertEqual(Supplier.objects.count(), 1)
+
     def test_supplier_similarity_supports_substitution_insertion_deletion_and_transposition(self):
         registered = "B12345678"
         variants = ("B12345679", "B123456789", "B1234567", "B12345768")
@@ -1807,6 +1896,76 @@ class ProjectInvoiceDashboardTests(TestCase):
         result = match_suppliers(None, Supplier.objects.all())
         self.assertEqual(result.exact_matches, ())
         self.assertEqual(result.suggestions, ())
+
+    @override_settings(INVOICE_IMPORT_BATCH_LIMIT=7, INVOICE_IMPORT_MAX_DOCUMENT_SIZE=123456)
+    def test_invoice_batch_selection_uses_configured_limits(self):
+        page = BeautifulSoup(self.client.get(reverse("invoice-import")).content, "html.parser")
+        picker = page.select_one("#invoice-import-document[multiple]")
+        self.assertEqual(picker["data-limit"], "7")
+        self.assertEqual(picker["data-max-bytes"], "123456")
+
+    @patch("projects.views.extract_invoice_data")
+    def test_batch_isolates_errors_and_reviews_each_document_before_saving(self, extract):
+        extract.side_effect = [
+            self._extraction(), InvoiceExtractionError("Error de prueba"),
+            self._extraction(numero_factura="F-2"), self._extraction(numero_factura="F-3"),
+        ]
+
+        def upload(file):
+            return self.client.post(reverse("invoice-import"), {"batch": "1", "invoice_document": file})
+
+        first = upload(self._pdf_upload()).json()
+        invalid = upload(SimpleUploadedFile("error.pdf", b"broken", content_type="application/pdf"))
+        self.assertEqual(invalid.status_code, 400)
+        self.assertTrue(invalid.json()["error"])
+        failed = upload(self._png_upload())
+        self.assertEqual(failed.status_code, 400)
+        self.assertIn("Error de prueba", failed.json()["error"])
+        second = upload(self._png_upload()).json()
+        self.assertNotEqual(first["review_url"], second["review_url"])
+        self.assertFalse(first["duplicate"])
+        self.assertEqual(first["tax_id"], "B12345678")
+        self.assertEqual(second["number"], "F-2")
+        self.assertEqual(Invoice.objects.count(), 0)
+
+        review = self.client.get(first["review_url"])
+        self.assertContains(review, "Guardar y continuar")
+        self.assertContains(review, 'value="F-IMP"')
+        pending = review.context["pending_import"]
+        self.assertContains(self.client.get(second["review_url"]), 'value="F-2"')
+        self.assertEqual(extract.call_count, 3)
+        invalid = self.client.post(reverse("invoice-save"), self._invoice_form_data(
+            pending, batch="1", total_amount="888.00"
+        ))
+        self.assertContains(invalid, "invoice-batch-save", status_code=400)
+        self.assertEqual(Invoice.objects.count(), 0)
+        saved = self.client.post(reverse("invoice-save"), self._invoice_form_data(pending, batch="1"))
+        self.assertEqual(saved.status_code, 200)
+        pending.refresh_from_db()
+        self.assertEqual(pending.invoice.number, "F-IMP")
+        with pending.invoice.physical_document.open("rb") as document:
+            self.assertEqual(document.read(), self._pdf_upload().read())
+        self.assertEqual(self.client.get(first["review_url"]).status_code, 409)
+        other = self.client.get(second["review_url"]).context["pending_import"]
+        reanalysis = self.client.post(reverse("invoice-import-reanalyze", args=[other.token]), {"batch": "1"})
+        self.assertEqual(reanalysis.json()["review_url"], second["review_url"])
+        self.assertContains(self.client.get(second["review_url"]), 'value="F-3"')
+        self.assertEqual(Invoice.objects.count(), 1)
+
+    @patch("projects.views.extract_invoice_data")
+    def test_batch_flags_existing_duplicate_and_protects_review(self, extract):
+        extract.return_value = self._extraction()
+        self.client.post(reverse("invoice-save"), self._invoice_form_data())
+        result = self.client.post(reverse("invoice-import"), {
+            "batch": "1", "invoice_document": self._pdf_upload(),
+        }).json()
+        self.assertTrue(result["duplicate"])
+        other = User.objects.create_superuser("other-batch", "batch@example.com", "test")
+        self.client.force_login(other)
+        self.assertEqual(self.client.get(result["review_url"]).status_code, 409)
+        self.client.force_login(self.user)
+        PendingInvoiceImport.objects.update(expires_at=timezone.now() - timedelta(minutes=1))
+        self.assertEqual(self.client.get(result["review_url"]).status_code, 409)
 
     def test_invoice_import_camera_controls_are_progressively_enhanced(self):
         response = self.client.get(reverse("invoice-import"))
@@ -1981,7 +2140,7 @@ class ProjectInvoiceDashboardTests(TestCase):
         self.assertContains(response, 'value="100.00"')
 
     @patch("projects.views.extract_invoice_data")
-    def test_invoice_analysis_leaves_unidentified_fields_empty(self, extract_invoice_data):
+    def test_invoice_analysis_defaults_only_missing_taxes_to_zero(self, extract_invoice_data):
         extract_invoice_data.return_value = self._extraction(
             fecha_pago=None, igic=None, iva=None, irpf=None, concepto=None
         )
@@ -1991,9 +2150,64 @@ class ProjectInvoiceDashboardTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(Invoice.objects.count(), 0)
         page = BeautifulSoup(response.content, "html.parser")
-        for name in ("payment_date", "igic_amount", "iva_amount", "irpf_amount"):
-            self.assertEqual(page.select_one('[name="{}"]'.format(name)).get("value", ""), "")
-        self.assertContains(response, "No se han podido extraer todos los importes obligatorios: iva, igic, irpf.")
+        self.assertEqual(page.select_one('[name="payment_date"]').get("value", ""), "")
+        for name in ("igic_amount", "iva_amount", "irpf_amount"):
+            self.assertEqual(page.select_one('[name="{}"]'.format(name))["value"], "0.00")
+        self.assertContains(response, "IVA, IGIC, IRPF")
+        self.assertNotContains(response, "No se han podido extraer todos los importes obligatorios")
+        self.assertIsNone(PendingInvoiceImport.objects.get().get_extracted_data()["iva"])
+
+    @patch("projects.views.extract_invoice_data")
+    def test_missing_tax_zero_requires_confirmation_and_preserves_amount_checks(self, extract):
+        extract.return_value = self._extraction(igic=None, irpf=None)
+        review = self.client.post(reverse("invoice-import"), {"invoice_document": self._pdf_upload()})
+        pending = review.context["pending_import"]
+        self.assertIsNone(review.context["amount_warning"])
+        self.assertContains(review, "IGIC, IRPF")
+        self.assertNotContains(review, 'data-missing-tax="IVA"')
+        self.assertEqual(review.context["form"].initial["iva_amount"], Decimal("21"))
+        rejected = self.client.post(reverse("invoice-save"), self._invoice_form_data(pending))
+        self.assertContains(rejected, "Confirma los importes en cero", status_code=400)
+        self.assertContains(rejected, 'id="invoice-tax-warning"', status_code=400)
+        invalid = self.client.post(reverse("invoice-save"), self._invoice_form_data(
+            pending, confirm_zero_taxes="on", total_amount="130.00",
+        ))
+        self.assertContains(invalid, "El total no coincide", status_code=400)
+        self.assertFalse(Invoice.objects.exists())
+        saved = self.client.post(reverse("invoice-save"), self._invoice_form_data(pending, confirm_zero_taxes="on"))
+        self.assertEqual(saved.status_code, 200)
+        invoice = Invoice.objects.get()
+        self.assertEqual((invoice.iva_amount, invoice.igic_amount, invoice.irpf_amount), (21, 0, 0))
+
+    @patch("projects.views.extract_invoice_data")
+    def test_batch_tax_review_distinguishes_missing_corrected_and_explicit_zero(self, extract):
+        extract.return_value = self._extraction(iva=None)
+        result = self.client.post(reverse("invoice-import"), {
+            "invoice_document": self._png_upload(), "batch": "1",
+        }).json()
+        review = self.client.get(result["review_url"])
+        pending = review.context["pending_import"]
+        self.assertContains(review, 'data-missing-tax="IVA"')
+        self.assertNotContains(review, 'data-missing-tax="IGIC"')
+        self.assertNotContains(review, 'data-missing-tax="IRPF"')
+        rejected = self.client.post(reverse("invoice-save"), self._invoice_form_data(
+            pending, batch="1", iva_amount="0.00", total_amount="100.00",
+        ))
+        self.assertContains(rejected, "invoice-batch-save", status_code=400)
+        self.assertContains(rejected, "Confirma los importes en cero", status_code=400)
+        saved = self.client.post(reverse("invoice-save"), self._invoice_form_data(pending, batch="1"))
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(Invoice.objects.get().iva_amount, Decimal("21.00"))
+
+    @patch("projects.views.extract_invoice_data")
+    def test_reanalysis_updates_missing_tax_confirmation(self, extract):
+        extract.side_effect = [self._extraction(irpf=None), self._extraction()]
+        review = self.client.post(reverse("invoice-import"), {"invoice_document": self._pdf_upload()})
+        self.assertContains(review, 'id="invoice-tax-warning"')
+        token = review.context["pending_import"].token
+        updated = self.client.post(reverse("invoice-import-reanalyze", args=[token]))
+        self.assertNotContains(updated, 'id="invoice-tax-warning"')
+        self.assertNotContains(updated, 'name="confirm_zero_taxes"')
 
     @patch("projects.views.extract_invoice_data")
     def test_invoice_review_can_be_corrected_and_saves_original_document(self, extract_invoice_data):
@@ -2075,6 +2289,11 @@ class ProjectInvoiceDashboardTests(TestCase):
             "fecha_factura": "2026-06-08",
             "fecha_pago": None,
             "nif_proveedor": " b12345678 ",
+            "nombre_proveedor": " Proveedor de prueba ",
+            "direccion_proveedor": "Calle 1",
+            "telefono_proveedor": "+34 123",
+            "email_proveedor": "ventas@example.com",
+            "contacto_proveedor": None,
             "base": 10,
             "igic": 0,
             "iva": 0,
@@ -2084,6 +2303,11 @@ class ProjectInvoiceDashboardTests(TestCase):
         })
 
         self.assertIsNone(result.fecha_pago)
+        self.assertEqual(result.nombre_proveedor, "Proveedor de prueba")
+        self.assertEqual(result.direccion_proveedor, "Calle 1")
+        self.assertEqual(result.telefono_proveedor, "+34 123")
+        self.assertEqual(result.email_proveedor, "ventas@example.com")
+        self.assertIsNone(result.contacto_proveedor)
         self.assertEqual(result.nif_proveedor, "B12345678")
         self.assertEqual(result.total, Decimal("10.00"))
 

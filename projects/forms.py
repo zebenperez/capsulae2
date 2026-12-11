@@ -165,6 +165,27 @@ class FinancierContributionForm(forms.ModelForm):
         fields = ("project", "financier", "budget_line", "amount", "percentage", "notes")
 
 
+class InvoiceSupplierForm(forms.ModelForm):
+    class Meta:
+        model = Supplier
+        fields = ("name", "nif", "email", "phone", "contact_person", "address")
+        labels = {"name": "Nombre o razón social", "nif": "NIF/CIF"}
+        widgets = {"address": forms.Textarea(attrs={"rows": 2})}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, auto_id="invoice-supplier-%s", **kwargs)
+        for field in self.fields.values():
+            field.widget.attrs["class"] = "form-control"
+
+    def clean_nif(self):
+        nif = normalize_tax_id(self.cleaned_data["nif"])
+        if not nif:
+            raise ValidationError("Introduce un NIF/CIF válido.")
+        if len(nif) > Invoice._meta.get_field("provider_tax_id").max_length:
+            raise ValidationError("El NIF/CIF supera la longitud permitida en la factura.")
+        return nif
+
+
 class InvoiceForm(forms.ModelForm):
     class Meta:
         model = Invoice
@@ -189,6 +210,7 @@ class InvoiceForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         self.user = kwargs.pop("user", None)
+        self.missing_taxes = kwargs.pop("missing_taxes", ())
         super().__init__(*args, **kwargs)
         self.fields["supplier"].queryset = Supplier.objects.only("id", "name", "nif").order_by("name", "id")
         self.fields["supplier"].required = False
@@ -201,9 +223,21 @@ class InvoiceForm(forms.ModelForm):
                 field.widget.attrs["class"] += " invoice-amount"
             if name == "total_amount":
                 field.widget.attrs["class"] += " invoice-total"
+        if self.missing_taxes:
+            self.fields["confirm_zero_taxes"] = forms.BooleanField(
+                required=False, label="He revisado la factura y confirmo los importes en cero."
+            )
+            for name in self.missing_taxes:
+                self.fields[name + "_amount"].widget.attrs.update({
+                    "data-missing-tax": name.upper(),
+                    "aria-describedby": "invoice-tax-warning",
+                })
 
     def clean(self):
         cleaned_data = super().clean()
+        if any(cleaned_data.get(name + "_amount") == 0 for name in self.missing_taxes):
+            if not cleaned_data.get("confirm_zero_taxes"):
+                self.add_error("confirm_zero_taxes", "Confirma los importes en cero o corrígelos antes de guardar.")
         amount_fields = ("taxable_base", "iva_amount", "igic_amount", "irpf_amount", "total_amount")
         if any(cleaned_data.get(field) is None for field in amount_fields):
             return cleaned_data

@@ -139,7 +139,7 @@ class SupplierMatchResult:
         return self.exact_matches[0] if len(self.exact_matches) == 1 else None
 
 
-def match_suppliers(extracted_tax_id, suppliers):
+def match_suppliers(extracted_tax_id, suppliers, *, include_suggestions=True):
     original = "" if extracted_tax_id is None else str(extracted_tax_id).strip()
     normalized = normalize_tax_id(original)
     if not normalized:
@@ -154,7 +154,7 @@ def match_suppliers(extracted_tax_id, suppliers):
         for row, registered in rows
         if registered == normalized
     ), key=lambda item: (item.name.casefold(), item.id))
-    if exact:
+    if exact or not include_suggestions:
         return SupplierMatchResult(original, normalized, tuple(exact), ())
 
     threshold = get_supplier_similarity_threshold()

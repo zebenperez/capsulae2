@@ -5906,3 +5906,112 @@
 .dashboard-donut.budget-overrun { --project-primary: #a32838; }
 .dashboard-project-deviation { grid-column: 1 / -1; }
 .project-budget-items .project-money-cell small { white-space: normal; }
+
+/* Multiple invoice selection and review */
+.invoice-import-modal.is-camera-flow .invoice-batch,
+.invoice-import-modal [hidden],
+.invoice-import-modal[hidden] {
+    display: none !important;
+}
+
+.invoice-batch {
+    margin-top: 16px;
+    font-size: .92rem;
+}
+
+.invoice-batch progress {
+    display: block;
+    width: 100%;
+    margin-top: 10px;
+    accent-color: #84479c;
+}
+
+.invoice-batch ul {
+    max-height: 38vh;
+    overflow: auto;
+    padding: 0;
+    margin: 8px 0 0;
+    list-style: none;
+}
+
+.invoice-batch li,
+.invoice-batch-nav {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.invoice-batch li {
+    justify-content: space-between;
+    padding: 10px 4px;
+    border-top: 1px solid rgba(132, 71, 156, .16);
+}
+
+.invoice-batch li div,
+.invoice-batch-nav h2 {
+    overflow-wrap: anywhere;
+    min-width: 0;
+}
+
+.invoice-batch small {
+    display: block;
+    margin-top: 3px;
+}
+
+.invoice-batch [data-status="error"] small { color: var(--project-danger); }
+.invoice-batch [data-status="duplicate"] small { color: var(--project-warning); }
+.invoice-batch [data-status="saved"] small,
+.invoice-batch [data-status="review"] small { color: #217047; }
+.invoice-batch [data-status="processing"] small { color: #75418c; }
+
+.invoice-batch-review .project-modal-actions,
+.invoice-batch-nav {
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+
+.invoice-batch-nav h2 {
+    flex: 1 0 100%;
+    padding-right: 40px;
+    margin: 0;
+}
+
+.invoice-supplier-match [hidden] { display: none !important; }
+
+.invoice-supplier-match {
+    overflow-wrap: anywhere;
+}
+
+.invoice-supplier-preview,
+.invoice-supplier-selected,
+.invoice-supplier-errors {
+    display: grid;
+    gap: 5px;
+    justify-items: start;
+}
+
+.invoice-supplier-preview,
+#invoice-supplier-form {
+    border-top: 1px solid #bddce8;
+    padding-top: 12px;
+    margin-top: 12px;
+}
+
+.invoice-supplier-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+#invoice-supplier-form h3 {
+    font-size: 1.05rem;
+    font-weight: 700;
+}
+
+#invoice-supplier-form .project-form-grid { margin-top: 12px; }
+
+.invoice-supplier-errors {
+    margin-top: 10px;
+    color: var(--project-danger);
+}

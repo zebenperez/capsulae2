@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 from django.contrib.auth.models import User
 from django.core.paginator import Paginator
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import IntegrityError, transaction
 from django.db.models.deletion import ProtectedError
 from django.db.models import Count, DecimalField, F, Prefetch, Q, Sum, Value, prefetch_related_objects
 from django.db.models.functions import Coalesce
@@ -20,7 +20,7 @@ from django.views.decorators.clickjacking import xframe_options_exempt
 
 from capsulae2.decorators import group_required
 from capsulae2.commons import get_or_none, get_param, show_exc, validate_captcha
-from .forms import InvoiceForm, InvoiceImportForm
+from .forms import InvoiceForm, InvoiceImportForm, InvoiceSupplierForm
 from .models import (
     Activity,
     ActivityUser,
@@ -52,6 +52,7 @@ from .services.invoice_ai import InvoiceExtractionError, extract_invoice_data
 from .services.invoice_documents import (
     ALLOWED_INVOICE_DOCUMENT_TYPES,
     detect_invoice_document_mime,
+    get_invoice_document_max_size,
     validate_invoice_document,
 )
 from .services.supplier_matching import match_suppliers, normalize_tax_id
@@ -63,7 +64,11 @@ from .services.invoice_import import (
     create_pending_import,
     deserialize_extracted_data,
     extracted_data_to_initial,
+    find_duplicate,
+    get_import_batch_limit,
     get_reviewable_pending_import,
+    invoice_review_amounts,
+    missing_invoice_taxes,
     mark_pending_import_failed,
     mark_pending_import_ready,
     restore_pending_review_after_error,
@@ -712,40 +717,135 @@ def invoice_form(request):
     })
 
 
-def get_invoice_review_context(user, pending_import, extracted_data):
-    invoice_data = extracted_data_to_initial(extracted_data)
+def get_invoice_supplier_context(extracted_data):
     supplier_match = match_suppliers(
         extracted_data.nif_proveedor_original or extracted_data.nif_proveedor,
         Supplier.objects.all(),
     )
+    name = extracted_data.nombre_proveedor or ""
+    matched = supplier_match.unique_exact
+    return {
+        "supplier_match": supplier_match,
+        "supplier_name_differs": bool(matched and name and name.casefold() != matched.name.casefold()),
+        "supplier_form": InvoiceSupplierForm(initial={
+            "name": name,
+            "nif": supplier_match.normalized_tax_id,
+            "address": extracted_data.direccion_proveedor,
+            "email": extracted_data.email_proveedor,
+            "phone": extracted_data.telefono_proveedor,
+            "contact_person": extracted_data.contacto_proveedor,
+        }),
+    }
+
+
+def get_invoice_review_context(user, pending_import, extracted_data):
+    review_data = invoice_review_amounts(extracted_data)
+    invoice_data = extracted_data_to_initial(review_data)
+    supplier_context = get_invoice_supplier_context(extracted_data)
+    supplier_match = supplier_context["supplier_match"]
     if supplier_match.unique_exact:
         invoice_data["supplier"] = supplier_match.unique_exact.id
         invoice_data["provider_tax_id"] = supplier_match.unique_exact.nif
     elif len(supplier_match.exact_matches) > 1:
         logger.warning("Multiple suppliers share a normalized tax identifier. matches=%s", len(supplier_match.exact_matches))
-    amount_validation = validate_invoice_amounts(extracted_data)
+    amount_validation = validate_invoice_amounts(review_data)
     return {
-        "form": InvoiceForm(initial=invoice_data, user=user),
+        "form": InvoiceForm(initial=invoice_data, user=user, missing_taxes=missing_invoice_taxes(extracted_data)),
         "pending_import": pending_import,
         "amount_warning": None if amount_validation["valid"] else amount_validation,
         "automatic_review": True,
-        "supplier_match": supplier_match,
+        **supplier_context,
         "supplier_tax_ids": get_supplier_tax_ids(),
     }
+
+
+def supplier_conflict(nif):
+    # Older records may store the same identifier with punctuation or a country prefix.
+    matches = match_suppliers(nif, Supplier.objects.all(), include_suggestions=False).exact_matches
+    if matches:
+        return JsonResponse({
+            "error": "Este NIF/CIF ya está registrado. Comprueba la razón social antes de vincularlo.",
+            "matches": [{"id": item.id, "name": item.name, "nif": item.nif} for item in matches],
+        }, status=409)
+
+
+@group_required("admins", "managers", "employee")
+def invoice_import_supplier(request, token):
+    if request.method != "POST":
+        return HttpResponse("Método no permitido.", status=405)
+    form = InvoiceSupplierForm(request.POST)
+    nif = normalize_tax_id(request.POST.get("nif"))
+    try:
+        with transaction.atomic():
+            get_reviewable_pending_import(request.user, token, lock=True)
+            valid = form.is_valid()
+            if nif and (valid or form.has_error("nif", "unique")):
+                conflict = supplier_conflict(nif)
+                if conflict:
+                    return conflict
+            if not valid:
+                return JsonResponse({"errors": form.errors}, status=400)
+            supplier = form.save()
+    except PendingInvoiceImportUnavailable as exc:
+        return JsonResponse({"error": str(exc)}, status=409)
+    except IntegrityError:
+        # Another review may have created this supplier after our check.
+        conflict = supplier_conflict(nif)
+        if conflict:
+            return conflict
+        raise
+    return JsonResponse({"id": supplier.pk, "name": supplier.name, "nif": supplier.nif}, status=201)
+
+
+def render_import_form(request, form, status=200):
+    if request.POST.get("batch") == "1":
+        return JsonResponse({"error": " ".join(form.errors["invoice_document"])}, status=status)
+    return render(request, "projects/invoice-import-form.html", {
+        "form": form,
+        "batch_limit": get_import_batch_limit(),
+        "document_limit": get_invoice_document_max_size(),
+    }, status=status)
+
+
+def invoice_analysis_response(request, pending_import, extracted_data):
+    if request.POST.get("batch") == "1":
+        match = match_suppliers(
+            extracted_data.nif_proveedor, Supplier.objects.all(), include_suggestions=False
+        )
+        return JsonResponse({
+            "supplier_id": str(match.unique_exact.id) if match.unique_exact else "",
+            "review_url": reverse("invoice-import-review", args=[pending_import.token]),
+            "number": (extracted_data.numero_factura or "").strip(),
+            "tax_id": normalize_tax_id(extracted_data.nif_proveedor),
+            "duplicate": bool(find_duplicate(extracted_data)),
+        })
+    return render(request, "projects/invoice-form.html", get_invoice_review_context(
+        request.user, pending_import, extracted_data
+    ))
+
+
+@group_required("admins","managers", "employee")
+def invoice_import_review(request, token):
+    try:
+        pending = get_reviewable_pending_import(request.user, token)
+    except PendingInvoiceImportUnavailable as exc:
+        return HttpResponse(str(exc), status=409)
+    data = deserialize_extracted_data(pending.get_extracted_data())
+    context = get_invoice_review_context(request.user, pending, data)
+    context["batch_review"] = True
+    response = render(request, "projects/invoice-form.html", context)
+    response["Cache-Control"] = "private, no-store"
+    return response
 
 
 @group_required("admins","managers", "employee")
 def invoice_import(request):
     if request.method == "GET":
-        return render(request, "projects/invoice-import-form.html", {
-            "form": InvoiceImportForm(),
-        })
+        return render_import_form(request, InvoiceImportForm())
 
     form = InvoiceImportForm(request.POST, request.FILES)
     if not form.is_valid():
-        return render(request, "projects/invoice-import-form.html", {
-            "form": form,
-        }, status=400)
+        return render_import_form(request, form, status=400)
 
     invoice_document = form.cleaned_data["invoice_document"]
     pending_import = create_pending_import(request.user, invoice_document)
@@ -755,23 +855,17 @@ def invoice_import(request):
         pending_import.temporary_document.invoice_document_mime = pending_import.detected_mime
         extracted_data = extract_invoice_data(pending_import.temporary_document)
         mark_pending_import_ready(pending_import, extracted_data)
-        return render(request, "projects/invoice-form.html", get_invoice_review_context(
-            request.user, pending_import, extracted_data
-        ))
+        return invoice_analysis_response(request, pending_import, extracted_data)
     except (InvoiceExtractionError, InvoiceImportError) as exc:
         mark_pending_import_failed(pending_import)
         logger.warning("Invoice import analysis failed")
         form.add_error("invoice_document", str(exc))
-        return render(request, "projects/invoice-import-form.html", {
-            "form": form,
-        }, status=400)
+        return render_import_form(request, form, status=400)
     except Exception:
         mark_pending_import_failed(pending_import, "unexpected_analysis_error")
         logger.exception("Unexpected invoice import error")
         form.add_error("invoice_document", "No se ha podido analizar la factura. Puedes intentarlo de nuevo o introducirla manualmente.")
-        return render(request, "projects/invoice-import-form.html", {
-            "form": form,
-        }, status=400)
+        return render_import_form(request, form, status=400)
 
 
 @group_required("admins","managers", "employee")
@@ -787,9 +881,7 @@ def invoice_import_reanalyze(request, token):
         extracted_data = extract_invoice_data(pending_import.temporary_document)
         mark_pending_import_ready(pending_import, extracted_data)
         pending_import.refresh_from_db()
-        return render(request, "projects/invoice-form.html", get_invoice_review_context(
-            request.user, pending_import, extracted_data
-        ))
+        return invoice_analysis_response(request, pending_import, extracted_data)
     except PendingInvoiceImportUnavailable as exc:
         return HttpResponse(str(exc), status=409)
     except (InvoiceExtractionError, InvoiceImportError, ValidationError) as exc:
@@ -802,6 +894,8 @@ def invoice_import_reanalyze(request, token):
             restore_pending_review_after_error(pending_import, "unexpected_reanalysis_error")
         logger.exception("Unexpected invoice reanalysis error")
         return HttpResponse("No se ha podido reanalizar el documento. Inténtalo de nuevo.", status=500)
+
+
 @group_required("admins","managers", "employee")
 def invoice_status_form(request):
     try:
@@ -930,19 +1024,27 @@ def invoice_save(request):
         obj = get_or_none(Invoice, obj_id) if obj_id else Invoice()
         if obj == None:
             return HttpResponse("Factura no encontrada.", status=404)
-        form = InvoiceForm(request_data, instance=obj, user=request.user)
+        pending_import = None
+        if pending_token:
+            try:
+                pending_import = get_reviewable_pending_import(request.user, pending_token)
+            except PendingInvoiceImportUnavailable:
+                # Preserve validation errors for invalid forms. Completion checks the token under lock.
+                pass
+        extracted = deserialize_extracted_data(pending_import.get_extracted_data()) if pending_import else None
+        form = InvoiceForm(
+            request_data, instance=obj, user=request.user,
+            missing_taxes=missing_invoice_taxes(extracted) if extracted else (),
+        )
         if not form.is_valid():
-            pending_import = None
-            if pending_token:
-                try:
-                    pending_import = get_reviewable_pending_import(request.user, pending_token)
-                except PendingInvoiceImportUnavailable:
-                    pass
+            supplier_context = get_invoice_supplier_context(extracted) if extracted else {}
             return render(request, "projects/invoice-form.html", {
+                **supplier_context,
                 "obj": obj if obj.pk else None,
                 "form": form,
                 "pending_import": pending_import,
                 "automatic_review": bool(pending_import),
+                "batch_review": request_data.get("batch") == "1" and bool(pending_import),
                 "amount_warning": {"message": "Los importes detectados no cuadran y deben revisarse."} if form.errors.get("total_amount") else None,
                 "supplier_tax_ids": get_supplier_tax_ids(),
             }, status=400)

@@ -7,35 +7,18 @@
         </button>
     </div>
 
+    {% if batch_review %}
+        <div class="invoice-batch-nav"></div>
+        <div class="invoice-batch-warning invoice-import-alert invoice-import-alert-warning" role="alert" hidden></div>
+    {% else %}
     <h2>{% if obj %}{% trans "Editar factura" %}{% else %}{% trans "Nueva factura" %}{% endif %}</h2>
+    {% endif %}
 
     {% if automatic_review %}
         <div class="invoice-import-alert invoice-import-alert-warning" role="status">
             {% trans "Hemos completado el formulario con la información identificada en el documento. Revisa los datos antes de guardar la factura." %}
         </div>
-        <div class="invoice-supplier-match" id="invoice-supplier-match" role="{% if supplier_match.unique_exact %}status{% else %}alert{% endif %}" aria-live="polite">
-            {% if not supplier_match.normalized_tax_id %}
-                <p>{% trans "No fue posible identificar el NIF/CIF del proveedor. Puedes seleccionarlo manualmente." %}</p>
-            {% elif supplier_match.unique_exact %}
-                <p>{% blocktrans with name=supplier_match.unique_exact.name nif=supplier_match.unique_exact.nif %}Se ha identificado el proveedor {{ name }}, con NIF/CIF {{ nif }}. Revisa que sea correcto antes de guardar.{% endblocktrans %}</p>
-            {% elif supplier_match.exact_matches %}
-                <p>{% trans "Hay varios proveedores registrados con este NIF/CIF. Selecciona el proveedor correcto." %}</p>
-                <div class="invoice-supplier-suggestions">
-                    {% for candidate in supplier_match.exact_matches %}
-                        <div><span><strong>{{ candidate.name }}</strong><small>{{ candidate.nif }}</small></span><button type="button" class="project-btn project-btn-ghost invoice-supplier-select" data-supplier-id="{{ candidate.id }}" data-supplier-nif="{{ candidate.nif }}">{% trans "Seleccionar proveedor" %}</button></div>
-                    {% endfor %}
-                </div>
-            {% elif supplier_match.suggestions %}
-                <p>{% blocktrans with nif=supplier_match.original_tax_id %}No se encontró ningún proveedor con el NIF/CIF exacto “{{ nif }}”. Hemos encontrado los siguientes proveedores similares:{% endblocktrans %}</p>
-                <div class="invoice-supplier-suggestions">
-                    {% for candidate in supplier_match.suggestions %}
-                        <div><span><strong>{{ candidate.name }}</strong><small>{{ candidate.nif }}</small></span><button type="button" class="project-btn project-btn-ghost invoice-supplier-select" data-supplier-id="{{ candidate.id }}" data-supplier-nif="{{ candidate.nif }}">{% trans "Seleccionar proveedor" %}</button></div>
-                    {% endfor %}
-                </div>
-            {% else %}
-                <p>{% blocktrans with nif=supplier_match.original_tax_id %}No se encontró ningún proveedor registrado que coincida con el NIF/CIF “{{ nif }}”. Revisa los datos o selecciona un proveedor manualmente.{% endblocktrans %}</p>
-            {% endif %}
-        </div>
+        {% include "projects/invoice-supplier-review.html" %}
     {% endif %}
     {% if amount_warning %}
         <div class="invoice-import-alert invoice-import-alert-danger" role="alert">
@@ -110,6 +93,16 @@
                 {% for error in form.total_amount.errors %}<span class="project-field-error">{{ error }}</span>{% endfor %}
             </div>
 
+            {% if form.missing_taxes %}
+                <div class="project-form-field-wide invoice-import-alert invoice-import-alert-warning" id="invoice-tax-warning" role="alert">
+                    <strong>{% trans "Revisa los impuestos" %}</strong>
+                    <div>{% blocktrans with taxes=form.missing_taxes|join:", "|upper %}No se pudo identificar el importe de {{ taxes }}. Se ha indicado 0,00 de forma provisional. Corrige los importes o confirma que son cero.{% endblocktrans %}</div>
+                    <label class="d-flex align-items-center gap-2 mt-2" for="{{ form.confirm_zero_taxes.id_for_label }}">
+                        {{ form.confirm_zero_taxes }} {{ form.confirm_zero_taxes.label }}
+                    </label>
+                    {% for error in form.confirm_zero_taxes.errors %}<span class="project-field-error">{{ error }}</span>{% endfor %}
+                </div>
+            {% endif %}
             <div class="project-form-field project-form-field-wide">
                 <label>{% trans "Concepto" %}</label>
                 {{ form.concept }}
@@ -148,17 +141,21 @@
     </form>
 
     <div class="project-modal-actions">
-        <button type="button" class="project-btn project-btn-ghost" data-bs-dismiss="modal">{% trans "Cancelar" %}</button>
+        {% if batch_review %}
+            <button type="button" class="project-btn project-btn-ghost invoice-batch-skip">{% trans "Omitir" %}</button>
+        {% else %}
+            <button type="button" class="project-btn project-btn-ghost" data-bs-dismiss="modal">{% trans "Cancelar" %}</button>
+        {% endif %}
         {% if pending_import %}
             <button type="button" class="project-btn project-btn-ghost" id="invoice-import-reanalyze"
                 data-url="{% url 'invoice-import-reanalyze' pending_import.token %}">
                 <i class="fas fa-redo" aria-hidden="true"></i> {% trans "Reanalizar" %}
             </button>
         {% endif %}
-        <button type="button" class="project-btn project-btn-primary ajax-form-file" data-form="invoice-form"
+        <button type="button" class="project-btn project-btn-primary {% if batch_review %}invoice-batch-save{% else %}ajax-form-file{% endif %}" data-form="invoice-form"
             data-url="{% url "invoice-save" %}" data-target="invoice-list" data-dismiss-modal="common-modal"
             data-loading-text="{% trans 'Guardando factura…' %}" data-success-message="{% trans 'Factura guardada correctamente.' %}">
-            {% trans "Guardar factura" %}
+            {% if batch_review %}{% trans "Guardar y continuar" %}{% else %}{% trans "Guardar factura" %}{% endif %}
         </button>
     </div>
 </div>
@@ -167,6 +164,27 @@
 <script>
     (function(){
         var form = $("#invoice-form");
+        {% if form.missing_taxes %}
+        const provisional = form.find("[data-missing-tax]");
+        const confirmation = form.find('[name="confirm_zero_taxes"]');
+        function updateTaxWarning() {
+            const hasZero = provisional.toArray().some(field => field.valueAsNumber === 0);
+            confirmation.prop("required", hasZero);
+            form.find("#invoice-tax-warning").prop("hidden", !hasZero);
+        }
+        provisional.on("input", function() {
+            confirmation.prop("checked", false);
+            form.find("#invoice-tax-warning .project-field-error").remove();
+            updateTaxWarning();
+        });
+        updateTaxWarning();
+        form.closest(".project-modal").find('[data-form="invoice-form"]').on("click", function(event) {
+            if (!confirmation[0].reportValidity()) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+            }
+        });
+        {% endif %}
         var totalWasEdited = false;
         function calculatedInvoiceTotal(){
             var base = parseFloat($('[name="taxable_base"]').val() || "0");
@@ -183,27 +201,9 @@
         if (!$('.invoice-total').val())
             $(".invoice-total").val(calculatedInvoiceTotal());
 
-        var supplierField = form.find('[name="supplier"]');
-        var providerTaxIdField = form.find('[name="provider_tax_id"]');
-        var supplierMessage = $("#invoice-supplier-match");
-        var supplierTaxIds = {};
-        var supplierTaxIdsElement = document.getElementById("invoice-supplier-tax-ids");
-        if (supplierTaxIdsElement) {
-            try { supplierTaxIds = JSON.parse(supplierTaxIdsElement.textContent); }
-            catch (ignored) { supplierTaxIds = {}; }
-        }
-        supplierField.on("change.invoiceSupplier", function(){
-            var supplierId = $(this).val();
-            if (supplierId && supplierTaxIds[supplierId]) {
-                providerTaxIdField.val(supplierTaxIds[supplierId]);
-                var selectedName = $(this).find("option:selected").text();
-                supplierMessage.html($("<p>").text("{% trans 'Proveedor seleccionado:' %} " + selectedName + ". {% trans 'Revisa que sea correcto antes de guardar.' %}"));
-            }
-        });
-        $(".invoice-supplier-select").on("click.invoiceSupplier", function(){
-            supplierField.val(String($(this).data("supplier-id"))).trigger("change").trigger("focus");
-        });
+        setupInvoiceSupplier(form, JSON.parse(document.getElementById("invoice-supplier-tax-ids").textContent));
 
+        {% if not batch_review %}
         $("#invoice-import-reanalyze").off("click.invoiceReanalyze").on("click.invoiceReanalyze", function(){
             var button = $(this);
             if (button.data("loading"))
@@ -257,6 +257,7 @@
                 pendingModal.modal("hide");
             });
         });
+        {% endif %}
         {% endif %}
     })();
 </script>
