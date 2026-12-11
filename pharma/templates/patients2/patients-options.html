@@ -27,6 +27,11 @@
 {% endif %}
 
 <div class="btn btn-options">
+    <a href="{% url 'patients2-export-csv' %}"><i class="fas fa-file-csv text-primary"></i><br />
+        {% trans "Exportar a CSV" %}</a>
+</div>
+
+<div class="btn btn-options">
     <a href="{% url "patient-new" %}"> <i class="fas fa-plus"></i> <br />
         {%if request.user|is_pharma%}{%trans "Nuevo paciente"%}{%else%}{%trans "Nuevo usuario"%}{%endif%}</a></div>
  

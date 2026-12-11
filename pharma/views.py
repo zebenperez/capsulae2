@@ -11,6 +11,7 @@ from django.template.loader import render_to_string
 
 from datetime import datetime, timedelta
 from io import BytesIO
+from django.views.decorators.cache import never_cache
 from django.views.decorators.csrf import csrf_exempt
 
 from weasyprint import HTML, CSS
@@ -125,22 +126,22 @@ def about(request):
 '''
     Patients 2
 '''
-def get_patients2(request):
+def _patients2_queryset(request):
     comp = Company.get_by_user(request.user)
     name = request.session["s_name"] if "s_name" in request.session else ""
     nif = request.session["s_nif"] if "s_nif" in request.session else ""
     cip = request.session["s_cip"] if "s_cip" in request.session else ""
     lopd = request.session["s_lopd"] if "s_lopd" in request.session else ""
 
-    full_query = Q()
     # A share is recorded against the receiving company's manager (see
     # patient_shared_save).  Include it here so the new patient worklist has
     # the same visibility rules as the original patient search for both a
     # manager and that company's employees.
-    company_query = Q(**{'id_user__company': comp}) | Q(**{'id_user__user_companies__in': [comp]})
-    if comp and comp.manager:
-        company_query |= Q(comp_shared__user=comp.manager)
-    full_query &= company_query
+    full_query = Q(id_user=request.user)
+    if comp is not None:
+        full_query = Q(id_user__company=comp) | Q(id_user__user_companies=comp)
+        if comp.manager_id is not None:
+            full_query |= Q(comp_shared__user_id=comp.manager_id)
     if name != "":
         # A full-name search normally contains terms from both fields (for
         # example, "Antonio Villafaina").  Require each entered term to be
@@ -172,6 +173,11 @@ def get_patients2(request):
             ordering = [field.desc() if hasattr(field, "desc") else "-" + field.lstrip("-") for field in ordering]
         items = items.order_by(*ordering)
 
+    return items
+
+
+def get_patients2(request):
+    items = _patients2_queryset(request)
     return items, items.count()
 
 def init_session(request):
@@ -216,6 +222,46 @@ def patients2_search(request):
     set_session(request, "s_cip")
     set_session(request, "s_lopd")
     return redirect("patients2")
+
+
+@group_required("admins", "managers", "employee")
+@never_cache
+def patients2_export_csv(request):
+    columns = (
+        ("Nº Historial", "n_historial"),
+        ("Nombre", "nombre"),
+        ("Apellido", "apellido"),
+        ("Fecha de nacimiento", "fecha_nacimiento"),
+        ("NIF", "nif"),
+        ("CIP", "cip"),
+        ("Sexo", "sexo"),
+        ("Teléfono", "telefono1"),
+        ("Código postal", "cod_postal"),
+        ("Correo electrónico", "email"),
+        ("Domicilio", "domicilio"),
+        ("Localidad", "locality"),
+        ("Provincia", "province"),
+        ("Nacionalidad", "origin__nationality"),
+        ("País de nacimiento", "origin__country__nombre"),
+        ("Etnia", "origin__etnia__name"),
+        ("Observaciones", "observaciones"),
+    )
+    headers, fields = zip(*columns)
+    response = HttpResponse(
+        "\ufeff",
+        content_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="pacientes.csv"'},
+    )
+    writer = csv.writer(response)
+    writer.writerow(headers)
+    rows = _patients2_queryset(request).exclude(activo=False).values_list("pk", *fields)
+    for _, *row in rows.iterator():
+        # Keep patient-entered text from being interpreted as a spreadsheet formula.
+        writer.writerow(
+            "'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value
+            for value in row
+        )
+    return response
 
 
 '''

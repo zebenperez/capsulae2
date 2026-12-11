@@ -16,6 +16,7 @@ urlpatterns = [
     path('patients2/page-rows/<int:page>/', views.patients2_page_rows, name='patients2-page-rows'),
     path('patients2/page-rows/<int:page>/<int:rows>', views.patients2_page_rows, name='patients2-page-rows'),
     path('patients2/search/', views.patients2_search, name='patients2-search'),
+    path('patients2/export-csv/', views.patients2_export_csv, name='patients2-export-csv'),
 
     #------------------------- PATIENTS --------------------
     path('patients/', views.patients, name='patients'),
