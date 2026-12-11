@@ -10,10 +10,12 @@
             <div class="card">
                 <div class="card-header">
                     <div class="row">
-                        <div class="col-10"><strong>Trámites terminados</strong></div>
-                        <div class="text-end col-2">
+                        <div class="col-12 col-sm"><strong>Trámites terminados</strong></div>
+                        <div class="col-12 col-sm-auto d-flex flex-wrap gap-3">
                             <a href="{% url "patients-aux-procedure-export" %}" target="_blank" style="color:#333">
-                                <i class="fas fa-download"></i> Exportar</a>
+                                <i class="fas fa-download" aria-hidden="true"></i> Exportar CSV</a>
+                            <a href="{% url "patients-aux-procedure-export-pdf" %}" style="color:#333">
+                                <i class="fas fa-download" aria-hidden="true"></i> Descargar PDF</a>
                         </div>
                     </div>
                 </div>

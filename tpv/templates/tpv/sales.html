@@ -3,27 +3,32 @@
 
 {% block central_content %}
     <div class="row space-between center-vertical mb-2">
-        <div class="col-2">
+        <div class="col-auto">
+            <a class="btn btn-primray btn-labeled btn-sm{% if history_page is not None %} active current{% endif %}"
+               href="{% url 'get-all-sales' %}"{% if history_page is not None %} aria-current="page"{% endif %}>
+                <i class="fas fa-history" aria-hidden="true"></i> {% trans "Todo el histórico" %}</a>
+        </div>
+        <div class="col-auto">
             <a class="btn btn-primray btn-labeled btn-sm {%current_exact "get-sales" days=365%}" href="{%url "get-sales" 365%}">
                 <i class="fas fa-search"></i><span class="d-none d-sm-block">{% trans "365 días" %}</span></a>
         </div>
-        <div class="col-2">
+        <div class="col-auto">
             <a class="btn btn-primray btn-labeled btn-sm {%current_exact "get-sales" days=180%}" href="{%url "get-sales" 180%}">
                 <i class="fas fa-search"></i><span class="d-none d-sm-block">{% trans "180 días" %}</span> </a>
         </div>
-        <div class="col-2">
+        <div class="col-auto">
             <a class="btn btn-primray btn-labeled btn-sm {%current_exact "get-sales" days=90%}" href="{%url "get-sales" 90%}">
                 <i class="fas fa-search"></i><span class="d-none d-sm-block">{% trans "90 días" %}</span> </a>
         </div>
-        <div class="col-2">
+        <div class="col-auto">
             <a class="btn btn-primray btn-labeled btn-sm {%current_exact "get-sales" days=30%}" href="{%url "get-sales" 30%}">
                 <i class="fas fa-search"></i><span class="d-none d-sm-block">{% trans "30 días" %}</span> </a>
         </div>
-        <div class="col-2">
+        <div class="col-auto">
             <a class="btn btn-primray btn-labeled btn-sm {%current_exact "get-sales" days=7%}" href="{%url "get-sales" 7%}">
                 <i class="fas fa-search"></i><span class="d-none d-sm-block">{% trans "Última semana" %}</span> </a>
         </div>
-        <div class="col-2">
+        <div class="col-auto">
             <a class="btn btn-primray btn-labeled btn-sm" href="{%url "tpv-index"%}">
                 <i class="fas fa-arrow-left"></i><span class="d-none d-sm-block">{% trans "Volver a TPV" %}</span></a>
         </div>
@@ -50,13 +55,15 @@
                 <tr >
                     <td class="pt-3" title="{{item.hashinv}}"> {{item.number}} </td>
                     <td class="pt-3"> {{item.date}}</td>
-                    <td class="pt-3"> {{item.client.code}}<br/>{{item.client_dni}}</td>
+                    <td class="pt-3"> {{item.display_client_code}}<br/>{{item.client_dni}}</td>
                     {#<td class="pt-3"> {{item.client.code}}</td>#}
                     {#<td class="pt-3"> {{item.get_quantity}}</td>#}
                     <td class="pt-3"> 
                         {% for line in item.lines.all  %} 
-                            {{line.product.name}} - {{line.units}} - <br/>
-                            <span class="text-warning">(Stock: {{line.product.in_stock|floatformat:"0"}} uds)</span> <br/>
+                            {{line.display_product_name}} - {{line.units}} - <br/>
+                            {% if line.product_id %}
+                                <span class="text-warning">(Stock: {{line.product.in_stock|floatformat:"0"}} uds)</span> <br/>
+                            {% endif %}
                         {% endfor %} 
                     </td>
                     <td class="pt-3"> {% if item.cash %} {% trans 'Efectivo' %} {% else %} {% trans 'Tarjeta' %}{% endif%}</td>
@@ -65,7 +72,7 @@
                     <td class="pt-3"> {{item.get_discount|floatformat:2}}</td>
                     <td class="pt-3"> {{item.total|floatformat:2}}</td>
                     <td class="pt-3">
-                        {% if item.client or item.client_dni != "" %}
+                        {% if item.display_client_code or item.client_id or item.client_dni != "" %}
                             <a href="{% url 'print-invoice-sale' item.hashinv %}" target="_blank" class="btn btn-sm">
                                 <i class="fa fa-edit"></i></a>
                         {% else %}
@@ -75,16 +82,32 @@
 
                         <a href="{%url 'print-sale' item.hashinv%}" target="_blank" class="btn btn-sm"><i class="fa fa-print"></i></a>
 
-                        {% if forloop.counter == 1 %}
+                        {% if forloop.first and can_remove_first %}
                             <a href="{% url 'remove-sale' item.hashinv %}" class="btn btn-sm" 
                                 onclick="return confirm('Va a eliminar este item');"><i class="fa fa-trash"></i></a>
                         {% endif %}
                     </td>
                 </tr>
+                {% empty %}
+                <tr><td colspan="10">{% trans "No hay ventas en este periodo." %}</td></tr>
                 {% endfor %}
             </tbody>
         </table>
     </div>
+
+    {% if history_page.has_other_pages %}
+        <nav class="d-flex align-items-center gap-2 mt-3" aria-label="{% trans 'Páginas del histórico de ventas' %}">
+            {% if history_page.has_previous %}
+                <a class="btn btn-outline-secondary btn-sm" href="?page=1">{% trans "Primera" %}</a>
+                <a class="btn btn-outline-secondary btn-sm" href="?page={{ history_page.previous_page_number }}">{% trans "Anterior" %}</a>
+            {% endif %}
+            <span>{% blocktrans with page=history_page.number total=history_page.paginator.num_pages %}Página {{ page }} de {{ total }}{% endblocktrans %}</span>
+            {% if history_page.has_next %}
+                <a class="btn btn-outline-secondary btn-sm" href="?page={{ history_page.next_page_number }}">{% trans "Siguiente" %}</a>
+                <a class="btn btn-outline-secondary btn-sm" href="?page={{ history_page.paginator.num_pages }}">{% trans "Última" %}</a>
+            {% endif %}
+        </nav>
+    {% endif %}
 
     {% include "common-modal.html" %}
 {% endblock central_content %}

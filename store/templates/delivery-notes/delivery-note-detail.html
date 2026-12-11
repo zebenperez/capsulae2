@@ -20,7 +20,17 @@
         <div class="card mt-3">
             <div class="card-body row">
                 <div class="col-md-3"><strong>{% trans 'Fecha' %}</strong><br>{{ note.document_date|date:'d/m/Y' }}</div>
-                <div class="col-md-3"><strong>{% trans 'Proveedor' %}</strong><br>{{ note.provider|default:'—' }}</div>
+                <div class="col-md-3">
+                    <strong>{% trans 'Proveedor' %}</strong>
+                    <form method="post" action="{% url 'purchase-delivery-note-provider' note.pk %}" class="d-flex gap-1 mt-1">
+                        {% csrf_token %}
+                        <select class="form-select form-select-sm" name="provider_id" aria-label="{% trans 'Proveedor' %}">
+                            <option value="">{% trans 'Sin proveedor' %}</option>
+                            {% for provider in providers %}<option value="{{ provider.pk }}"{% if provider.pk == note.provider_id %} selected{% endif %}>{{ provider }}</option>{% endfor %}
+                        </select>
+                        <button class="btn btn-sm delivery-note-save" type="submit" title="{% trans 'Guardar proveedor' %}" aria-label="{% trans 'Guardar proveedor' %}"><i class="fas fa-save"></i></button>
+                    </form>
+                </div>
                 <div class="col-md-2"><strong>{% trans 'Unidades' %}</strong><br>{{ note.units_count }}</div>
                 <div class="col-md-2"><strong>{% trans 'Importe' %}</strong><br>{{ note.total_amount|floatformat:2 }} €</div>
                 <div class="col-md-2"><strong>{% trans 'Importado por' %}</strong><br>{{ note.imported_by|default:'—' }}</div>
