@@ -2,5 +2,9 @@
   "https://lacomu.shidix.es/": {
     "kid": "de3ba6fc595af221",
     "public_key": "wordpress_sso_public.pem"
+  },
+  "https://lacomupro.shidix.es/": {
+    "kid": "90d27b88d99faefb",
+    "public_key": "wordpress_lacomupro_sso_public.pem"
   }
 }

@@ -1,4 +1,4 @@
-{% load i18n %}
+{% load i18n project_tags %}
 
 <div class="project-modal invoice-allocation-wizard">
     <header class="invoice-wizard-header">
@@ -29,7 +29,7 @@
     </header>
 
     <form id="invoice-allocation-form" class="invoice-wizard-form" {% if payment_obligation %}enctype="multipart/form-data"{% else %}data-invoice-id="{{ invoice.id }}"{% endif %}>
-        {% if payment_obligation %}{% csrf_token %}<input type="hidden" name="payment_obligation_id" value="{{ payment_obligation.id }}">{% endif %}
+        {% if payment_obligation %}{% csrf_token %}<input type="hidden" name="payment_obligation_id" value="{{ payment_obligation.id }}">{% else %}<input type="hidden" name="invoice_id" value="{{ invoice.id }}">{% endif %}
         <nav class="invoice-wizard-steps" aria-label="{% trans 'Pasos de imputación' %}">
             <span class="active" data-step-indicator="1" aria-current="step">
                 <strong><span class="invoice-step-number">1</span><i class="fas fa-check" aria-hidden="true"></i></strong>
@@ -107,7 +107,6 @@
                                         data-project="{{ budget_line.project_id }}"
                                         data-parent="{{ budget_line.parent_id }}"
                                         data-value="{{ budget_line.id }}"
-                                        data-available="{{ budget_line.invoice_allocation_available|stringformat:'f' }}"
                                         data-label="{{ budget_line.full_code }} · {{ budget_line.name|default:"Sin nombre" }}">
                                         <i class="fas fa-level-up-alt" aria-hidden="true"></i>
                                         <span>{{ budget_line.full_code }} · {{ budget_line.name|default:"Sin nombre" }}</span>
@@ -116,16 +115,24 @@
                                     <button type="button" class="invoice-budget-line-option"
                                         data-project="{{ budget_line.project_id }}"
                                         data-value="{{ budget_line.id }}"
-                                        data-available="{{ budget_line.invoice_allocation_available|stringformat:'f' }}"
                                         data-label="{{ budget_line.full_code }} · {{ budget_line.name|default:"Sin nombre" }}">
                                         <i class="fas fa-chevron-right" aria-hidden="true"></i>
                                         <span>{{ budget_line.full_code }} · {{ budget_line.name|default:"Sin nombre" }}</span>
                                     </button>
                                 {% endif %}
+                                <template id="budget-situation-{{ budget_line.pk }}">
+                                    <dl class="budget-figures">
+                                        <div><dt>{% trans "Presupuesto vigente" %}</dt><dd>{{ budget_line.execution.budget|money_es }}</dd></div>
+                                        <div><dt>{% trans "Imputado hasta ahora" %}</dt><dd>{{ budget_line.execution.spent|money_es }}</dd></div>
+                                        <div><dt>{% trans "Saldo actual" %}</dt><dd{% if budget_line.execution.has_deficit %} class="budget-negative"{% endif %}>{{ budget_line.execution.balance|money_es }}</dd></div>
+                                    </dl>
+                                    {% if budget_line.execution.has_deficit %}<strong class="budget-negative">{% trans "Déficit actual" %} · {{ budget_line.execution.deficit|money_es }} {% include "project/budget-lines/deficit-percentage.html" with execution=budget_line.execution %}</strong>{% endif %}
+                                </template>
                             {% endfor %}
                         </div>
                     </div>
                 </div>
+                <div data-budget-current aria-live="polite"></div>
             </section>
 
             <section class="invoice-wizard-step invoice-wizard-allocation-step" data-step="3">
@@ -154,8 +161,8 @@
                                 <span>{% trans "Pendiente de imputar" %}</span>
                                 <strong>{{ remaining_amount_display }} €</strong>
                             </div>
-                            <p>{% trans "Este es el importe máximo que puedes imputar en esta operación." %}</p>
-                            <span class="invoice-allocation-max-label">{% trans "Máximo disponible" %}: 0,00 €</span>
+                            <p>{% trans "El pendiente del documento es el límite de esta imputación." %}</p>
+                            <div data-budget-current></div>
                         </div>
                         <div class="invoice-wizard-input-panel">
                             <div class="invoice-allocation-mode" role="group" aria-label="{% trans 'Modo de imputación' %}">
@@ -172,11 +179,11 @@
                                 <label for="invoice-allocation-amount">{% trans "Importe a imputar" %}</label>
                                 <div class="invoice-wizard-money-input">
                                     <input type="number" step="0.01" min="0.01" class="form-control" id="invoice-allocation-amount"
-                                        name="allocated_amount" value="{{ remaining_amount|stringformat:'f' }}" max="{{ remaining_amount|stringformat:'f' }}" required>
+                                        name="allocated_amount" value="{{ remaining_amount|decimal_input }}" max="{{ remaining_amount|decimal_input }}" required>
                                     <span aria-hidden="true">€</span>
                                 </div>
-                                <input type="number" step="0.01" min="0.01" class="form-control invoice-allocation-percentage-input"
-                                    name="allocated_percentage" value="100.00" max="100" required aria-label="{% trans 'Porcentaje a imputar' %}">
+                                <input type="number" step="0.01" min="{{ percentage_bounds.0|decimal_input }}" class="form-control invoice-allocation-percentage-input"
+                                    name="allocated_percentage" value="{{ percentage_bounds.1|decimal_input }}" max="{{ percentage_bounds.1|decimal_input }}" required aria-label="{% trans 'Porcentaje a imputar' %}">
                                 <small>{% trans "El importe no puede superar el pendiente disponible." %}</small>
                             </div>
                             <div class="invoice-wizard-field">
@@ -190,12 +197,9 @@
                                     {% endfor %}
                                 </select>
                             </div>
-                            <div class="invoice-wizard-summary">
-                                <strong>{% trans "Resumen de la imputación" %}</strong>
-                                <span>{% trans "Tras esta imputación quedará pendiente" %} <b data-allocation-remaining>{{ remaining_amount_display }} €</b></span>
-                            </div>
                         </div>
                     </div>
+                    {% include "projects/allocation-forecast-form.html" %}
                 </div>
             </section>
         </main>
@@ -230,14 +234,6 @@
         $.trim = jQuery.trim;
         var currentStep = 1;
         var maxStep = 3;
-        var remainingAmount = parseFloat("{{ remaining_amount|stringformat:'f'|default:'0' }}");
-        var invoiceTotal = parseFloat("{{ invoice.total_amount|stringformat:'f'|default:'0' }}");
-        var currentMaxAmount = 0;
-
-        function formatMoney(value) {
-            return value.toLocaleString("es-ES", {minimumFractionDigits: 2, maximumFractionDigits: 2});
-        }
-
         function selectedText(name) {
             if (name === "project") {
                 return $.trim($('[name="project"]').data("label") || "");
@@ -247,20 +243,6 @@
             }
             var selected = $('[name="' + name + '"] option:selected');
             return $.trim(selected.text() || "");
-        }
-
-        function currentAllocationAmount() {
-            var mode = $('[name="allocation_mode"]:checked').val();
-            if (mode === "percentage") {
-                var percentage = parseFloat($('[name="allocated_percentage"]').val() || "0");
-                return invoiceTotal * percentage / 100;
-            }
-            return parseFloat($('[name="allocated_amount"]').val() || "0");
-        }
-
-        function updateAllocationSummary() {
-            var pendingAfter = Math.max(remainingAmount - currentAllocationAmount(), 0);
-            $("[data-allocation-remaining]").text(formatMoney(pendingAfter) + " €");
         }
 
         function updateContext() {
@@ -293,35 +275,14 @@
             $("[data-project-selected-label]").text($('[name="project"]').data("label") || "{% trans 'Selecciona un proyecto' %}");
         }
 
-        function updateMaxLabel() {
-            var maxPercentage = invoiceTotal > 0 ? (currentMaxAmount * 100 / invoiceTotal) : 0;
-            $(".invoice-allocation-max-label").text("{% trans "Máximo disponible" %}: " + formatMoney(currentMaxAmount) + " € (" + maxPercentage.toFixed(2) + "%)");
-            updateAllocationSummary();
-        }
-
         function syncAllocationMode() {
-            var mode = $('[name="allocation_mode"]:checked').val();
+            var percentage = $('[name="allocation_mode"]:checked').val() === "percentage";
             var amountField = $('[name="allocated_amount"]');
             var percentageField = $('[name="allocated_percentage"]');
-            var maxPercentage = invoiceTotal > 0 ? (currentMaxAmount * 100 / invoiceTotal) : 0;
-            amountField.attr("max", currentMaxAmount.toFixed(2));
-            percentageField.attr("max", maxPercentage.toFixed(2));
-            if (mode === "percentage") {
-                amountField.closest(".invoice-wizard-money-input").hide();
-                amountField.prop("required", false).prop("disabled", true);
-                percentageField.show().prop("disabled", false).prop("required", true);
-                if (parseFloat(percentageField.val() || "0") > maxPercentage) {
-                    percentageField.val(maxPercentage.toFixed(2));
-                }
-            } else {
-                percentageField.hide().prop("required", false).prop("disabled", true);
-                amountField.closest(".invoice-wizard-money-input").show();
-                amountField.prop("disabled", false).prop("required", true);
-                if (parseFloat(amountField.val() || "0") > currentMaxAmount) {
-                    amountField.val(currentMaxAmount.toFixed(2));
-                }
-            }
-            updateMaxLabel();
+            amountField.closest(".invoice-wizard-money-input").toggle(!percentage);
+            amountField.prop("disabled", percentage).prop("required", !percentage);
+            percentageField.toggle(percentage).prop("disabled", !percentage).prop("required", percentage);
+            root.trigger("budget-preview");
         }
 
         function showStep(step) {
@@ -342,6 +303,7 @@
             $(".invoice-wizard-progress [data-current-step]").text(currentStep);
             updateContext();
             updateProjectPicker();
+            root.trigger("budget-preview");
         }
 
         function filterOptions(selectName, predicate) {
@@ -391,14 +353,9 @@
         }
 
         function updateAmountFromBudgetLine() {
-            var available = parseFloat($('[name="budget_line"]').data("available") || "0");
-            var amount = Math.min(remainingAmount, available);
-            currentMaxAmount = amount;
-            if (amount > 0) {
-                $('[name="allocated_amount"]').val(amount.toFixed(2));
-            } else {
-                $('[name="allocated_amount"]').val("");
-            }
+            var id = $('[name="budget_line"]').val();
+            var situation = id ? $("#budget-situation-" + id).html() : "";
+            $("[data-budget-current]").html(situation);
             syncAllocationMode();
             updateContext();
             updateBudgetLinePicker();
@@ -432,7 +389,7 @@
         });
         $(".invoice-wizard-prev").on("click", function(){ showStep(currentStep - 1); });
         $('[name="project"]').on("change", function(){
-            $('[name="budget_line"]').val("").removeData("label").removeData("available");
+            $('[name="budget_line"]').val("").removeData("label");
             $('[name="activity"]').val("");
             filterDependentFields();
             updateAmountFromBudgetLine();
@@ -446,14 +403,12 @@
             $('[name="budget_line"]')
                 .val($(this).data("value"))
                 .data("label", $.trim($(this).data("label") || $(this).text()))
-                .data("available", $(this).data("available"))
                 .trigger("change");
         });
         $(".invoice-project-option").on("click", function(){
             $('[name="project"]').val($(this).data("value")).data("label", $.trim($(this).data("label") || $(this).text())).trigger("change");
         });
         $('[name="allocation_mode"]').on("change", syncAllocationMode);
-        $('[name="allocated_amount"], [name="allocated_percentage"]').on("input change", updateAllocationSummary);
         filterDependentFields();
         syncAllocationMode();
         showStep(1);

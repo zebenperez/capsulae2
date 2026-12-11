@@ -1,7 +1,7 @@
 {% load i18n project_tags %}
 <div class="project-modal">
     <h2>{% if action == 'delete' %}{% trans "Eliminar imputación" %}{% else %}{% trans "Editar imputación" %}{% endif %}</h2>
-    <p>{{ allocation.project.name }} · {{ allocation.payment_obligation.concept }}</p>
+    <p>{{ allocation.project.name }} · {% if invoice_allocation %}{{ allocation.invoice.number }}{% else %}{{ allocation.payment_obligation.concept }}{% endif %}</p>
     <div class="project-modal-error" role="alert" hidden></div>
     <form id="payment-allocation-manage-form" class="project-inputs" enctype="multipart/form-data">
         {% csrf_token %}
@@ -10,11 +10,14 @@
         {% if action == 'delete' %}
         <p>{% trans "¿Confirmas que quieres eliminar esta imputación?" %} {{ allocation.allocated_amount|money_es }} · {{ allocation.budget_line.full_code }}</p>
         {% else %}
+        <input type="hidden" name="project" value="{{ allocation.project_id }}">
+        {% if invoice_allocation %}<input type="hidden" name="invoice_id" value="{{ allocation.invoice_id }}">{% else %}<input type="hidden" name="payment_obligation_id" value="{{ allocation.payment_obligation_id }}">{% endif %}
         {% for field in form %}<div class="mb-3"><label for="{{ field.id_for_label }}">{{ field.label }}</label>{{ field }}</div>{% endfor %}
+        {% include "projects/allocation-forecast-form.html" %}
         {% endif %}
     </form>
     <div class="project-modal-actions">
-        <button type="button" class="project-btn project-btn-ghost ark" data-url="{% url 'payment-detail' %}" data-obj_id="{{ allocation.payment_obligation_id }}" data-target-modal="common-modal">{% trans "Cancelar" %}</button>
-        <button type="button" class="project-btn project-btn-primary ajax-form-get" data-form="payment-allocation-manage-form" data-url="{% url 'payment-allocation-manage' %}" data-target="common-modal-body" data-refresh-url="{% url 'payment-list' %}" data-refresh-target="payment-list">{% if action == 'delete' %}{% trans "Confirmar eliminación" %}{% else %}{% trans "Guardar cambios" %}{% endif %}</button>
+        <button type="button" class="project-btn project-btn-ghost ark" {% if invoice_allocation %}data-url="{% url 'invoice-traceability' %}" data-invoice_id="{{ allocation.invoice_id }}"{% else %}data-url="{% url 'payment-detail' %}" data-obj_id="{{ allocation.payment_obligation_id }}"{% endif %} data-target-modal="common-modal">{% trans "Cancelar" %}</button>
+        <button type="button" class="project-btn project-btn-primary ajax-form-get" data-form="payment-allocation-manage-form" data-url="{% if invoice_allocation %}{% url 'invoice-allocation-manage' %}{% else %}{% url 'payment-allocation-manage' %}{% endif %}" data-target="common-modal-body" {% if invoice_allocation %}data-refresh-url="{% url 'invoice-list' %}" data-refresh-target="invoice-list"{% else %}data-refresh-url="{% url 'payment-list' %}" data-refresh-target="payment-list"{% endif %}>{% if action == 'delete' %}{% trans "Confirmar eliminación" %}{% else %}{% trans "Guardar cambios" %}{% endif %}</button>
     </div>
 </div>

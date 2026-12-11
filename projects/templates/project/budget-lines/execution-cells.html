@@ -1,0 +1,9 @@
+{% load i18n project_tags %}
+<div class="project-table-title project-money-cell">{{ line.execution.spent|money_es }}
+    <small>{% trans "Ejecución" %} {{ line.execution.execution_percentage|budget_percent }}</small>
+</div>
+<div class="project-table-title project-money-cell project-available-cell{% if line.execution.has_deficit %} budget-negative{% endif %}">
+    {{ line.execution.balance|money_es }}
+    {% if line.execution.has_deficit %}<small>{% trans "Déficit" %} · {{ line.execution.deficit|money_es }} {% include "project/budget-lines/deficit-percentage.html" with execution=line.execution %}</small>{% endif %}
+    {% if line.has_child_lines and line.deficit_leaf_count %}<small>{% trans "Subpartidas finales con déficit" %} · {{ line.deficit_leaf_count }}</small>{% endif %}
+</div>

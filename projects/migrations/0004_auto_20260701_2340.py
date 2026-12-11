@@ -61,6 +61,12 @@ class Migration(migrations.Migration):
             field=models.ForeignKey(blank=True, null=True, on_delete=django.db.models.deletion.CASCADE, related_name='child_lines', to='projects.budgetline', verbose_name='Partida padre'),
         ),
         migrations.RunPython(migrate_subbudgetlines_to_budgetlines, migrations.RunPython.noop),
+        # The columns below are about to disappear. Table-rebuilding backends
+        # must not recreate their obsolete indexes while removing the columns.
+        migrations.SeparateDatabaseAndState(state_operations=[
+            migrations.RemoveIndex(model_name='subbudgetline', name='projects_su_budget__56c448_idx'),
+            migrations.RemoveIndex(model_name='subbudgetline', name='projects_su_parent__cd6360_idx'),
+        ]),
         migrations.RemoveField(
             model_name='subbudgetline',
             name='budget_line',

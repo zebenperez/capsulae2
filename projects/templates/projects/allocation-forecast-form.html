@@ -1,0 +1,46 @@
+{% load i18n %}
+<div data-budget-forecast aria-live="polite"></div>
+<script>
+(function ($) {
+    var target = $("[data-budget-forecast]").last();
+    var form = target.closest("form");
+    var modal = form.closest(".project-modal");
+    var error = modal.find(".invoice-wizard-error, .project-modal-error").first();
+    var timer, request, version = 0;
+
+    function refresh() {
+        var current = ++version;
+        clearTimeout(timer);
+        if (request) request.abort();
+        target.empty();
+        error.attr("hidden", true).text("");
+        if (modal.hasClass("invoice-allocation-wizard") && modal.attr("data-active-step") !== "3") return;
+        var input = form.find('[name="allocated_amount"]:enabled, [name="allocated_percentage"]:enabled')[0];
+        if (!input || !form.find('[name="budget_line"]').val()) return;
+        input.setCustomValidity("");
+        if (!input.validity.valid) {
+            if (input.value) error.removeAttr("hidden").text(input.validity.rangeOverflow ?
+                "{% trans 'El importe supera el pendiente de imputar del documento.' %}" : input.validationMessage);
+            return;
+        }
+        var data = form.serializeArray().filter(function (field) { return field.name !== "csrfmiddlewaretoken"; });
+        timer = setTimeout(function () {
+            request = $.get("{% url 'allocation-preview' %}", data)
+                .done(function (html) { if (current === version) target.html(html); })
+                .fail(function (xhr, status) {
+                    if (current !== version || status === "abort") return;
+                    if (xhr.status === 400) {
+                        input.setCustomValidity(xhr.responseText);
+                        error.removeAttr("hidden").text(xhr.responseText);
+                    } else {
+                        target.text("{% trans 'No se pudo actualizar la previsión.' %}");
+                    }
+                });
+        }, 150);
+    }
+
+    modal.on("budget-preview", refresh);
+    form.on("input change", '[name="allocated_amount"], [name="allocated_percentage"], select[name="budget_line"]', refresh);
+    refresh();
+})(jQuery);
+</script>
